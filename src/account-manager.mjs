@@ -310,21 +310,6 @@ export class AccountManager {
     });
   }
 
-  async importLocalAccount() {
-    return this.#withOperation("正在读取本机 Codex 登录…", async () => {
-      const raw = await readLogin(this.codexHome, this.backend);
-      if (!raw) throw new Error("官方客户端尚未登录");
-      if (typeof raw.OPENAI_API_KEY === "string" && raw.OPENAI_API_KEY.trim()) {
-        await this.addApiKey(raw.OPENAI_API_KEY, "Local API Key");
-        return "已导入本机 API Key";
-      }
-      const { account } = await this.syncCurrentAccountFromOfficialCredentials();
-      if (!account) throw new Error("无法确认官方当前账号，请先在客户端完成登录");
-      await this.refreshAccount(account.id, { forceSubscription: true });
-      return "已导入本机账号";
-    });
-  }
-
   async addApiKey(apiKey, accountName = "API Key") {
     return this.#withOperation("正在添加 API Key…", async () => {
       await this.#upsertApiKey(apiKey, accountName);

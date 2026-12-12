@@ -44,7 +44,7 @@ function createBalance({ state, escapeHtml }) {
       }
       else current.remove();
     } else if (next) {
-      wrap.querySelector(".panel-version-text")?.insertAdjacentHTML("beforebegin", next);
+      wrap.querySelector(".panel-version")?.insertAdjacentHTML("afterbegin", next);
     }
   }
 

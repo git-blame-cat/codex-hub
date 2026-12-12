@@ -18,7 +18,13 @@ export class Accounts {
     this.wakeup = new AccountWakeupManager(this.manager, changed);
   }
 
-  async connect() {
+  connect() {
+    if (this.ready) return;
+    this.connecting ??= this.initialize().finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+
+  async initialize() {
     this.error = null;
     this.changed();
     try {
@@ -53,33 +59,39 @@ export class Accounts {
       this.manager.officialSyncPromise || this.wakeup.jobs.size || this.wakeup.checkPromise);
   }
 
-  refresh(manual = false) {
+  refresh(all = false) {
+    if (this.paused) return;
+    // 打开浮窗时复用正在进行的连接或查询，补查本轮原本会跳过的账号。
+    if (all) this.refreshAll = true;
+    if (!this.ready) return all && this.error ? this.connect() : undefined;
     if (this.task) return this.task;
-    if (!this.ready || this.paused) return;
-    this.task = this.refreshDue(manual).catch(() => {
+    this.task = this.refreshDue().catch(() => {
       this.error = "暂时无法刷新，已保留上次额度";
     }).finally(() => {
+      this.refreshAll = false;
       this.task = null;
       this.changed();
     });
     return this.task;
   }
 
-  async refreshDue(manual) {
+  async refreshDue() {
     await this.manager.syncCurrentAccountFromOfficialCredentials();
     this.error = null;
     const store = this.manager.store;
-    const due = store.list().filter(account => {
-      if (account.authMode !== "oauth" || !hasUsableCredentials(account)) return false;
+    const due = [], cached = [];
+    for (const account of store.list()) {
+      if (account.authMode !== "oauth" || !hasUsableCredentials(account)) continue;
       const interval = account.id === store.index.currentAccountId ? 60_000 : 600_000;
-      return manual || Date.now() >= Math.max(this.retry.get(account.id)?.after ?? 0, (account.quotaUpdatedAt ?? 0) * 1000 + interval);
-    });
-    // 对同一个账号只保留一个查询，其他账号限流，避免所有窗口同时触发。
+      const next = Math.max(this.retry.get(account.id)?.after ?? 0, (account.quotaUpdatedAt ?? 0) * 1000 + interval);
+      if (this.refreshAll || Date.now() >= next) due.push(account.id);
+      else cached.push(account.id);
+    }
     const consume = async () => {
-      while (due.length && !this.paused) {
-        const { id } = due.shift();
+      while (!this.paused && (due.length || (this.refreshAll && cached.length))) {
+        const id = due.shift() ?? cached.shift();
         try {
-          await this.manager.refreshAccount(id, { forceSubscription: manual });
+          await this.manager.refreshAccount(id, { forceSubscription: !!this.refreshAll });
           this.retry.delete(id);
         } catch {
           const wait = Math.min((this.retry.get(id)?.wait ?? 30000) * 2, 1800000);

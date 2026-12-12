@@ -140,6 +140,11 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
   function dismissPanel() {
     hideAccountTooltip();
     const wrap = state.shadow?.querySelector(".quota-wrap");
+    const login = wrap?.querySelector('.login-toggle[aria-expanded="true"]');
+    if (login) {
+      login.setAttribute("aria-expanded", "false");
+      wrap.querySelector("#login-options").hidden = true;
+    }
     const scroller = wrap?.querySelector(".panel-scroll");
     if (!state.dismissed && scroller) state.panelScrollPosition = {
       page: state.page, top: scroller.scrollTop, left: scroller.scrollLeft,

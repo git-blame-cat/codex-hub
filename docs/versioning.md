@@ -5,7 +5,7 @@
 ## 版本归属
 
 - 应用版本同时更新 `package.json` 和 `package-lock.json`。每次交付工作区改动均升级应用版本，并按仓库规则整理对应的中文 `docs/releases/<版本>.md`，首行固定为 `# <版本>`。版本标签为 `v<版本>`。
-- 页面 DOM、样式、交互、事件或数据变化时提升 [WIDGET_RUNTIME_VERSION](../src/widget/contract.mjs)。本次为 221。只改后端或文档无需提升页面版本。
+- 页面 DOM、样式、交互、事件或数据变化时提升 [WIDGET_RUNTIME_VERSION](../src/widget/contract.mjs)。本次为 226。只改后端或文档无需提升页面版本。
 - 旧中继协议已移除。当前发布清单 `launcher`、`storage`、`control` 均为 1，分别约束启动器、持久数据兼容性及在用平台控制协议。破坏兼容时不得静默替换。当前版本与上一个可回退版本都须能处理最新凭据和停用状态。
 - [统计进程协议](../src/token-usage/process-contract.mjs)为 4。账号库为 4，模型配置为 17，用量账目与显示快照缓存为 36。数据格式或语义变化时提升对应契约版本。派生账目可分版重建，接入起点单独保存。
 - `MODEL_CAPABILITY_PROBE_VERSION` 只在检测结论语义变化时修改。过期报告需重新检测，不自动发送付费请求。供应商目录中的官方客户端能力版本不用于给本项目编号。

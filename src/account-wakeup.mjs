@@ -24,7 +24,7 @@ export class AccountWakeupManager {
           wakeup: { ...latest.wakeup, lastRun: {
             ...latest.wakeup.lastRun,
             status: "error",
-            message: "上次唤醒被中断，结果未知，请手动刷新额度确认",
+            message: "上次唤醒被中断，结果未知，请重新打开浮窗查看额度",
           } },
         }));
       }

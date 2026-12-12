@@ -2,11 +2,11 @@
 function createAccounts({ state, renderWakeupStatus, enqueue, formatReset, formatExpiry, formatUpdatedAt, formatPlan, levelClass, number, escapeHtml }) {
   function renderAccount(account) {
     const windows = Array.isArray(account.windows) ? account.windows : [];
-    const quotaHtml = windows.length
-      ? `<div class="window-list">${windows.map((quota, idx) => renderWindow(quota, idx === windows.length - 1 ? account : null)).join("")}</div>`
-      : account.credits?.formattedUsd
-        ? `<div class="window-list"><div class="window-row"><div class="window-subline"><span class="window-credit">点数：${escapeHtml(account.credits.formattedUsd)}</span></div></div></div>`
-        : '<div class="expiry">暂无额度数据</div>';
+    const credits = account.credits?.unlimited ? "无限" : account.credits?.formattedUsd;
+    const quotaHtml = windows.length || credits
+      ? `<div class="window-list">${windows.map(renderWindow).join("")}${credits && (!account.current || !windows.length)
+        ? `<span class="window-credit">点数：${escapeHtml(credits)}</span>` : ""}</div>`
+      : '<div class="expiry">暂无额度数据</div>';
     const expiry = formatExpiry(account.subscriptionActiveUntil);
     const updatedAt = formatUpdatedAt(account.quotaUpdatedAt);
     const busy = state.data.operation?.state === "loading";
@@ -30,37 +30,78 @@ function createAccounts({ state, renderWakeupStatus, enqueue, formatReset, forma
       ? `<span>转出：${escapeHtml(formatUpdatedAt(account.transferredAt))}</span>`
       : temporary
         ? `<span>临时至：${escapeHtml(formatUpdatedAt(account.temporaryExpiresAt))}</span>`
-        : `<span>订阅：${escapeHtml(expiry)}</span>`;
+        : `<span title="${escapeHtml(expiry)}">订阅：${escapeHtml(formatExpiry(account.subscriptionActiveUntil, true))}</span>`;
     return `<article class="account-card ${account.current ? "current" : ""} ${transferred ? "transferred" : ""}">
       <div class="account-head"><span class="account-email" title="${escapeHtml(account.email)}">${escapeHtml(account.email)}</span><span class="badges">${account.current ? '<span class="badge current">当前</span>' : ""}${authStateControl}${switchControl}${removeControl}${renderWakeupStatus(account)}<span class="badge">${escapeHtml(formatPlan(account.planType ?? account.authMode))}</span></span></div>
-      <div class="expiry account-meta">${stateMeta}<span>最后刷新：${escapeHtml(updatedAt)}</span></div>
+      <div class="expiry account-meta">${stateMeta}<span title="${escapeHtml(updatedAt)}">最后刷新：${escapeHtml(formatUpdatedAt(account.quotaUpdatedAt, true))}</span></div>
       ${quotaHtml}
       ${account.quotaError ? `<div class="quota-error">刷新异常：${escapeHtml(account.quotaError)}</div>` : ""}
     </article>`;
   }
 
-  function renderWindow(quota, account = null) {
+  function renderWindow(quota) {
     const remaining = number(quota.remainingPercent);
-    const creditText = account?.credits?.formattedUsd
-      ? `点数：${escapeHtml(account.credits.formattedUsd)}`
-      : account?.credits?.unlimited
-        ? "点数：无限"
-        : "";
-    const resetText = quota.resetsAt ? `重置：${escapeHtml(formatReset(quota.resetsAt))}` : "";
+    const resetText = quota.resetsAt ? `重置：${escapeHtml(formatReset(quota.resetsAt, true))}` : "";
     return `<div class="window-row">
       <span class="window-label">${escapeHtml(quota.label ?? "Usage")}</span>
       <span class="window-left ${levelClass(remaining)}">${remaining}%</span>
       <span class="window-track"><i style="width:${remaining}%"></i></span>
-      <div class="window-subline">
-        <span class="window-credit">${creditText}</span>
-        <span class="window-reset">${resetText}</span>
-      </div>
+      <span class="window-reset" title="${quota.resetsAt ? escapeHtml(formatReset(quota.resetsAt)) : ""}">${resetText}</span>
     </div>`;
   }
 
+  function bindLoginPicker(wrap, picker) {
+    const toggle = picker.querySelector(".login-toggle");
+    const options = picker.querySelector("#login-options");
+    const imports = options.querySelectorAll("[aria-controls]");
+    const showOptions = (open) => {
+      options.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+    };
+    const showForm = (selected) => {
+      showOptions(false);
+      for (const button of imports) {
+        const pane = state.shadow.getElementById(button.getAttribute("aria-controls"));
+        pane.hidden = button !== selected;
+        button.setAttribute("aria-expanded", String(!pane.hidden));
+        if (!pane.hidden) pane.querySelector("textarea, input").focus();
+      }
+      if (!selected) toggle.focus();
+    };
+    toggle.addEventListener("click", () => showOptions(options.hidden));
+    picker.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !options.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        showOptions(false);
+        toggle.focus();
+      }
+    });
+    const panel = picker.closest(".quota-popover");
+    const closeOutside = event => {
+      if (!options.hidden && !picker.contains(event.target)) showOptions(false);
+    };
+    panel.addEventListener("pointerdown", closeOutside);
+    panel.addEventListener("focusin", closeOutside);
+    for (const button of imports) button.addEventListener("click", () => showForm(button));
+    for (const button of wrap.querySelectorAll(".login-cancel")) {
+      button.addEventListener("click", () => showForm(null));
+    }
+    options.querySelector(".oauth-add").addEventListener("click", () => {
+      showForm(null);
+      enqueue({ type: "oauth-add" });
+    });
+  }
+
   function bindAccountEvents(wrap) {
-wrap.querySelectorAll(".switch-account").forEach((button) => button.addEventListener("click", () => { if (window.confirm("切换账号需要重新打开官方窗口，存在活动回合时将取消。继续？")) enqueue({ type: "switch-account", accountId: button.dataset.accountId }); }));
-wrap.querySelectorAll(".restore-transferred").forEach((button) => button.addEventListener("click", () => {
+    const picker = wrap.querySelector(".login-picker");
+    if (picker) bindLoginPicker(wrap, picker);
+    wrap.querySelectorAll(".switch-account").forEach((button) => button.addEventListener("click", () => {
+      if (window.confirm("切换账号需要重新打开官方窗口，存在活动回合时将取消。继续？")) {
+        enqueue({ type: "switch-account", accountId: button.dataset.accountId });
+      }
+    }));
+    wrap.querySelectorAll(".restore-transferred").forEach((button) => button.addEventListener("click", () => {
       const email = button.dataset.accountEmail || "该账号";
       const apiKey = button.dataset.authMode === "apiKey";
       const warning = apiKey
@@ -70,29 +111,26 @@ wrap.querySelectorAll(".restore-transferred").forEach((button) => button.addEven
       button.disabled = true;
       enqueue({ type: "restore-transferred", accountId: button.dataset.accountId });
     }));
-wrap.querySelectorAll(".remove-account").forEach((button) => button.addEventListener("click", () => {
+    wrap.querySelectorAll(".remove-account").forEach((button) => button.addEventListener("click", () => {
       const email = button.dataset.accountEmail || "该账号";
       if (!window.confirm(`确定移除 ${email}？\n\n将删除本工具保存的账号凭据，不会注销 OpenAI 账号。`)) return;
       button.disabled = true;
       enqueue({ type: "remove-account", accountId: button.dataset.accountId });
     }));
-wrap.querySelector(".oauth-add")?.addEventListener("click", () => enqueue({ type: "oauth-add" }));
-wrap.querySelector(".oauth-cancel")?.addEventListener("click", () => enqueue({ type: "oauth-cancel" }));
-wrap.querySelector(".local-import")?.addEventListener("click", () => enqueue({ type: "local-import" }));
-wrap.querySelector(".refresh-all")?.addEventListener("click", () => enqueue({ type: "refresh-all" }));
-wrap.querySelector(".token-form")?.addEventListener("submit", (event) => {
+    wrap.querySelector(".oauth-cancel")?.addEventListener("click", () => enqueue({ type: "oauth-cancel" }));
+    wrap.querySelector(".token-form")?.addEventListener("submit", (event) => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
-      enqueue({ type: "token-add", token: String(form.get("token") ?? "") });
-      event.currentTarget.reset();
+      if (enqueue({ type: "token-add", token: String(form.get("token") ?? "") })) event.currentTarget.reset();
     });
-wrap.querySelector(".api-key-form")?.addEventListener("submit", (event) => {
+    wrap.querySelector(".api-key-form")?.addEventListener("submit", (event) => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
-      enqueue({ type: "api-key-add", name: String(form.get("name") ?? ""), apiKey: String(form.get("apiKey") ?? "") });
-      event.currentTarget.reset();
+      if (enqueue({ type: "api-key-add", name: String(form.get("name") ?? ""), apiKey: String(form.get("apiKey") ?? "") })) {
+        event.currentTarget.reset();
+      }
     });
-}
+  }
 
   return { renderAccount, bindAccountEvents };
 }

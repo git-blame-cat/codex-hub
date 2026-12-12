@@ -153,7 +153,7 @@ export async function sendWakeupRequest(getCredentials, signal, {
     child.stdin.on("error", () => fail(new Error("唤醒进程通信中断")));
     child.once("close", () => fail(new Error("唤醒进程已退出，请检查官方 Codex 版本")));
     onAbort = () => {
-      fail(new Error(signal.aborted ? "唤醒已取消" : "唤醒超时，结果未知，请手动刷新额度确认"));
+      fail(new Error(signal.aborted ? "唤醒已取消" : "唤醒超时，结果未知，请重新打开浮窗查看额度"));
       child.kill("SIGKILL");
     };
     requestSignal.addEventListener("abort", onAbort, { once: true });

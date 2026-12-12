@@ -26,16 +26,17 @@ function createFormatting() {
         window.matchMedia?.("(prefers-color-scheme: light)").matches);
   }
 
-  function formatReset(seconds) {
+  function formatReset(seconds, compact = false) {
     if (!Number.isFinite(Number(seconds))) return "未知";
     const date = new Date(Number(seconds) * 1000);
     if (Number.isNaN(date.getTime())) return "未知";
     const diffMinutes = Math.floor((date.getTime() - Date.now()) / 60_000);
     const relative = diffMinutes <= 0 ? "已重置" : diffMinutes >= 1_440 ? `${Math.floor(diffMinutes / 1_440)}天${Math.floor((diffMinutes % 1_440) / 60)}小时` : diffMinutes >= 60 ? `${Math.floor(diffMinutes / 60)}小时${diffMinutes % 60}分` : `${Math.max(1, diffMinutes)}分`;
+    if (compact) return relative;
     return `${relative}（${new Intl.DateTimeFormat(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(date)}）`;
   }
 
-  function formatExpiry(value) {
+  function formatExpiry(value, compact = false) {
     if (!value) return "未获取";
     const raw = String(value).trim();
     const numeric = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
@@ -45,6 +46,7 @@ function createFormatting() {
     if (Number.isNaN(date.getTime())) return String(value);
     const days = Math.ceil((date.getTime() - Date.now()) / 86_400_000);
     const prefix = days < 0 ? "已到期" : days === 0 ? "今天到期" : `${days} 天后`;
+    if (compact) return prefix;
     return `${prefix}（${new Intl.DateTimeFormat(undefined, {
       year: "numeric",
       month: "2-digit",
@@ -55,11 +57,14 @@ function createFormatting() {
     }).format(date)}）`;
   }
 
-  function formatUpdatedAt(value) {
+  function formatUpdatedAt(value, compact = false) {
     const numeric = Number(value);
     if (!Number.isFinite(numeric) || numeric <= 0) return "从未成功刷新";
     const date = new Date(numeric > 1_000_000_000_000 ? numeric : numeric * 1000);
     if (Number.isNaN(date.getTime())) return "从未成功刷新";
+    if (compact && date.toDateString() === new Date().toDateString()) {
+      return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+    }
     return new Intl.DateTimeFormat(undefined, {
       month: "2-digit",
       day: "2-digit",

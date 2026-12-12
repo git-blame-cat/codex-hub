@@ -16,7 +16,7 @@ import { hash } from "./instances/local.mjs";
 
 export class Panel {
   widget = widget;
-  choices = [];
+  instanceStates = new Map();
   paused = false;
   operations = 0;
   models = new ExtraModelManager({ dataDir: dataRoot });
@@ -27,6 +27,14 @@ export class Panel {
   updater = new Updater(this);
   balanceFile = join(dataRoot, "balance.json");
 
+  // 平台名单以已保存的配置为准，慢于删除操作的窗口扫描只能补充运行状态。
+  get choices() {
+    return this.instances.platforms.map(({ id, name, enabled }) => {
+      const status = this.instanceStates.get(id);
+      return { id, name, enabled, running: status?.running ?? false, state: status?.state ?? "未启动" };
+    });
+  }
+
   message(id) {
     if (this.legacy) return "旧版仍在运行，已暂停官方窗口和账号接入";
     if (this.notice) return this.notice;
@@ -35,11 +43,13 @@ export class Panel {
       (usage.updatedAt && usage.status === "error" ? " · 快照 " + new Date(usage.updatedAt).toLocaleString("zh-CN") : "") : "";
     if (id !== "official") return warning;
     if (this.accounts.error) return this.accounts.error;
+    if (warning) return warning;
+    // 首次导入记录会跨启动保留，非活动和重复账号属于正常跳过项。
     const counts = this.accounts.summary;
-    if (counts?.damaged || counts?.skipped) return "旧版账号已接入 " + counts.imported +
-      " 个，跳过 " + counts.skipped + " 个（非活动 OAuth " + counts.inactive +
-      "，凭据不全 " + counts.incomplete + "，重复 " + counts.duplicate + "），无法读取 " + counts.damaged + " 个";
-    return warning;
+    const issues = [];
+    if (counts?.incomplete) issues.push(counts.incomplete + " 个账号凭据不全");
+    if (counts?.damaged) issues.push(counts.damaged + " 个账号无法读取");
+    return issues.length ? "导入旧版账号时有 " + issues.join("，") + "，原数据已保留" : "";
   }
 
   changed() {
@@ -78,7 +88,7 @@ export class Panel {
       throw new Error("新面板未能接入原有窗口");
     }
     this.followStartup("official");
-    this.accounts.connecting = this.accounts.connect().finally(() => { this.accounts.connecting = null; });
+    void this.accounts.connect();
     void this.balance();
     this.started = true;
     this.updater.start();
@@ -116,7 +126,9 @@ export class Panel {
       if (legacy) this.notice = "旧版仍在运行，已暂停官方窗口和账号接入";
       else if (this.notice?.startsWith("旧版仍")) this.notice = null;
     }
-    const list = await this.instances.list();
+    const scanned = await this.instances.list();
+    const configured = new Set(this.instances.platforms.map(item => item.id));
+    const list = scanned.filter(item => configured.has(item.id));
     if (legacy) {
       const official = list.find(item => item.id === "official");
       official.entry = null;
@@ -133,10 +145,10 @@ export class Panel {
       }
     }
     if (this.paused) return;
-    this.choices = list.map(({ id, name, entry, enabled, state }) => ({
-      id, name, enabled, running: !!entry,
+    this.instanceStates = new Map(list.map(({ id, entry, state }) => [id, {
+      running: !!entry,
       state: id === "official" && entry && state === "官方原生" ? this.accounts.origin ?? "配置未核实" : state,
-    }));
+    }]));
     for (const page of this.pages.connections.values()) {
       if (!list.some(item => item.entry?.attached && item.entry.boot === page.entry.boot)) this.pages.closePage(page);
     }
@@ -169,7 +181,7 @@ export class Panel {
     if (this.paused) return;
     this.operations++;
     this.notice = null;
-    const once = !["panel-open", "refresh-all", "app-update-check", "extra-deepseek-refresh-balance", "instance-open"].includes(action.type);
+    const once = !["panel-open", "app-update-check", "extra-deepseek-refresh-balance", "instance-open"].includes(action.type);
     let claimed = false;
     try {
       if (once) {
@@ -203,7 +215,7 @@ export class Panel {
     switch (a.type) {
       case "panel-open":
         void this.balance();
-        void this.accounts.refresh();
+        if (id === "official" && !this.legacy && !this.restarting) void this.accounts.refresh(true);
         return;
       case "instance-open":
         if (!this.choices.some(item => item.id === a.platformId)) throw new Error("平台不存在");
@@ -227,11 +239,7 @@ export class Panel {
     }
     if (id !== "official") throw new Error("请在官方窗口管理登录账号");
     if (!this.accounts.ready) {
-      if (a.type === "refresh-all" && !this.accounts.connecting) {
-        this.accounts.connecting = this.accounts.connect().finally(() => { this.accounts.connecting = null; });
-        return this.accounts.connecting;
-      }
-      throw new Error("账号管理暂不可用，请稍后刷新");
+      throw new Error("账号管理暂不可用，请稍后重新打开浮窗");
     }
     if (this.restarting || await legacyRunning()) throw new Error("请等待账号交接或先退出旧版");
     const manager = this.accounts.manager;
@@ -242,11 +250,9 @@ export class Panel {
       case "oauth-cancel": return manager.cancelOAuthLogin();
       case "token-add": return manager.importTokenInput(a.token);
       case "api-key-add": return manager.addApiKey(a.apiKey, a.name);
-      case "local-import": return manager.importLocalAccount();
       case "account-transfer": return manager.exportAccounts(a, "file");
       case "account-transfer-copy": return manager.exportAccounts(a, "clipboard");
       case "restore-transferred": return manager.restoreTransferredAccount(a.accountId);
-      case "refresh-all": return this.accounts.refresh(true);
       case "remove-account": return manager.removeAccount(a.accountId);
       case "switch-account": {
         const target = manager.store.get(a.accountId);

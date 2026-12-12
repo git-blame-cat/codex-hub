@@ -33,20 +33,41 @@ export async function showLaunchError(message) {
 
 export async function protectRoot(dir) {
   // 仅本产品目录设置 DACL，不修改用户的官方目录和旧版文件。
-  await powershell(String.raw`
+  const result = await powershell(String.raw`
+    $path = $env:CQI_PRIVATE
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = Get-Acl -LiteralPath $env:CQI_PRIVATE
-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $me) { throw 'Unexpected owner' }
-    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-    if ($acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and $rules[0].IdentityReference -eq $me -and
+    $sid = [Security.Principal.SecurityIdentifier]
+    function Confirm-PrivateRoot($acl) {
+      $rules = $acl.GetAccessRules($true, $true, $sid)
+      return $acl.GetOwner($sid) -eq $me -and $acl.AreAccessRulesProtected -and
+        $rules.Count -eq 1 -and $rules[0].IdentityReference -eq $me -and
         $rules[0].AccessControlType -eq 'Allow' -and $rules[0].FileSystemRights -eq 'FullControl' -and
-        [int]$rules[0].InheritanceFlags -eq 3 -and [int]$rules[0].PropagationFlags -eq 0) { return }
+        [int]$rules[0].InheritanceFlags -eq 3 -and [int]$rules[0].PropagationFlags -eq 0
+    }
+
+    if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return 'refused' }
+    $acl = [IO.Directory]::GetAccessControl($path)
+    if (Confirm-PrivateRoot $acl) { return 'ok' }
+    $owner = $acl.GetOwner($sid)
+    if ($owner -ne $me) {
+      # 提权创建时默认所有者可能是内置管理员组。只接收当前用户默认位置下仍保持继承权限的空目录。
+      $parent = [Environment]::GetFolderPath('LocalApplicationData')
+      if ($owner.Value -ne 'S-1-5-32-544' -or !$parent -or
+          $path -ne [IO.Path]::Combine($parent, 'Codex Quota Direct') -or
+          [IO.Directory]::GetAccessControl($parent).GetOwner($sid) -ne $me -or
+          $acl.AreAccessRulesProtected -or $acl.GetAccessRules($true, $false, $sid).Count -ne 0 -or
+          [IO.Directory]::GetFileSystemEntries($path).Length -ne 0) { return 'refused' }
+      $acl.SetOwner($me)
+    }
     $acl.SetAccessRuleProtection($true, $false)
-    foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($rule) }
+    foreach ($rule in $acl.GetAccessRules($true, $false, $sid)) { $acl.RemoveAccessRuleSpecific($rule) }
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
       $me,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-    Set-Acl -LiteralPath $env:CQI_PRIVATE -AclObject $acl
+    [IO.Directory]::SetAccessControl($path, $acl)
+    if (Confirm-PrivateRoot ([IO.Directory]::GetAccessControl($path))) { return 'ok' }
   `, { CQI_PRIVATE: dir });
+  if (result === "refused") throw new Error("无法确认数据目录归属，已保留原目录及权限：" + dir);
+  if (result !== "ok") throw new Error("未能确认数据目录的私有权限，已停止启动：" + dir);
 }
 
 export async function isRegular(path) {

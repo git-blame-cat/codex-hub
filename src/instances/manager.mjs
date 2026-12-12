@@ -64,9 +64,12 @@ export class Instances {
     return entry;
   }
 
+  get platforms() {
+    return [{ id: "official", name: "官方", enabled: true }, ...this.models.settings.platforms];
+  }
+
   async list() {
-    const platforms = [{ id: "official", name: "官方", enabled: true }, ...this.models.settings.platforms];
-    return Promise.all(platforms.map(async ({ id, name, revision, enabled }) => {
+    return Promise.all(this.platforms.map(async ({ id, name, revision, enabled }) => {
       try {
         const entry = await this.current(id);
         const pending = entry && revision !== undefined && entry.revision !== revision;

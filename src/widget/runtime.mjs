@@ -356,17 +356,26 @@ function installQuotaWidget(
     state.shadow = null;
   }
 
+  function checkingUpdate() {
+    return state.actions.some(action => action.type === "app-update-check");
+  }
+
   function renderVersionFooter() {
-    const appVersion = state.data.version ? escapeHtml(String(state.data.version)) : "";
+    if (!state.data.version) return "";
+    const current = "v" + escapeHtml(String(state.data.version));
     const balanceHtml = renderPanelBalance();
-    const footerMeta = appVersion ? "v" + appVersion : "";
     const update = state.data.appUpdate;
-    const actions = update ? `<button type="button" class="app-update-open" title="检查更新">${footerMeta} · 检查更新</button>
+    const checking = checkingUpdate();
+    const available = update?.available && update.version;
+    const label = checking ? "正在检查更新…" : available ? `${current} → v${escapeHtml(update.version)}` : current;
+    const actions = update ? `<button type="button" class="app-update-open${available ? "" : " panel-version-text"}"
+        ${checking ? 'disabled aria-busy="true"' : `aria-label="${label}，查询新版本"`}>${label}</button>
       ${update.dev ? "" : `<label><input class="silent-update" type="checkbox" ${update.enabled ? "checked" : ""}> 自动更新</label>`}
-      ${update.available && !update.dev ? '<button class="btn update-install" type="button">安装更新</button>' : ""}
-      <span role="status">${escapeHtml(update.message ?? "")}</span>
-      ${update.notes ? `<details><summary>更新说明</summary><div style="white-space:pre-wrap">${escapeHtml(update.notes)}</div></details>` : ""}` : footerMeta;
-    return footerMeta ? `<div class="panel-version" style="flex-wrap:wrap;gap:6px">${balanceHtml}${actions}</div>` : "";
+      ${!checking && available && !update.dev ? '<button class="btn update-install" type="button">安装更新</button>' : ""}
+      ${!checking && update.message ? `<span role="status">${escapeHtml(update.message)}</span>` : ""}
+      ${!checking && available && update.notes ? `<details ${update.openNotes ? "open" : ""} style="flex-basis:100%"><summary>更新说明</summary><div style="white-space:pre-wrap">${escapeHtml(update.notes)}</div></details>` : ""}`
+      : `<span class="panel-version-text">${current}</span>`;
+    return `<div class="panel-version" style="flex-wrap:wrap;gap:6px">${balanceHtml}${actions}</div>`;
   }
 
   function patchPanelChrome(wrap) {
@@ -413,7 +422,7 @@ function installQuotaWidget(
     }
   }
 
-  function renderInstanceSwitch(currentId) {
+  function renderInstanceSwitch(currentId, accountActions) {
     const instances = (state.data.instances ?? []).filter(item => item.enabled || item.running);
     const switchable = instances.some(item => item.id !== currentId);
     const choices = [];
@@ -431,7 +440,8 @@ function installQuotaWidget(
     }
     if (state.data.notice) notices.push(state.data.notice);
     const row = switchable ? `<nav class="instance-switch" aria-label="切换平台">${choices.join("")}</nav>` : "";
-    return row + notices.map(text => `<div class="instance-notice" role="status">${escapeHtml(text)}</div>`).join("");
+    const toolbar = row || accountActions ? `<div class="account-toolbar">${row}${accountActions}</div>` : "";
+    return toolbar + notices.map(text => `<div class="instance-notice" role="status">${escapeHtml(text)}</div>`).join("");
   }
 
   function render({ background = false } = {}) {
@@ -447,6 +457,9 @@ function installQuotaWidget(
     wrap.classList.toggle("is-open", state.pinned);
     wrap.classList.toggle("is-dismissed", state.dismissed);
     const accounts = Array.isArray(state.data.accounts) ? state.data.accounts : [];
+    const accountListHtml = () => accounts.length
+      ? accounts.map(renderAccount).join("")
+      : '<div class="empty">暂无账号，请从「登录账号」中选择登录方式</div>';
     const currentAccount = accounts.find((a) => a.current) ?? accounts[0] ?? null;
     const currentCredits = currentAccount?.credits ?? state.data.credits ?? null;
     const windows = Array.isArray(state.data.windows) ? state.data.windows : [];
@@ -461,7 +474,7 @@ function installQuotaWidget(
     }
     // A detail page does not display quota timestamps or live network samples.
     // Compare its actual inputs, not the complete app view or editable DOM.
-    const chromeKey = JSON.stringify([state.data.version, state.data.safeRestart, state.data.appUpdate]);
+    const chromeKey = JSON.stringify([state.data.version, state.data.safeRestart, state.data.appUpdate, checkingUpdate()]);
     const common = JSON.stringify([state.page, state.data.operation, state.data.instances, state.data.notice, state.data.platformId, state.data.canCopyMigration]);
     const pageData = state.page === "wakeup" ? accounts.map(({ id, email, current, authMode, authStatus, wakeup }) =>
         ({ id, email, current, authMode, authStatus, wakeup }))
@@ -488,19 +501,20 @@ function installQuotaWidget(
       if (state.page === "accounts" && common === state.renderedPanelCommon) {
         const list = wrap.querySelector(".account-list");
         hideAccountTooltip();
-        list.innerHTML = accounts.length ? accounts.map(renderAccount).join("")
-          : '<div class="empty">暂无账号，点击下方按钮添加</div>';
+        list.innerHTML = accountListHtml();
         bindAccountEvents(list);
         bindWakeupNavigation(wrap, list);
         bindGeneralEvents(list);
         wrap.querySelector(".panel-count").textContent = `${accounts.length} 个账号`;
-        wrap.querySelector(".migration-open").disabled = Boolean(!state.data.canCopyMigration || state.data.operation?.state === "loading" || !accounts.length);
+        const migration = wrap.querySelector(".migration-open");
+        if (migration) migration.disabled = !state.data.canCopyMigration || state.data.operation?.state === "loading" || !accounts.length;
         state.renderedPanelKey = panelKey;
         state.panelRefreshPending = false;
         scheduleConversationTokenUsageRender();
         return;
       }
     }
+    const openImport = wrap.querySelector(".login-form:not([hidden])")?.id;
     const restoreInputs = state.renderedPage === state.page ? preservePanelInputs(wrap) : () => {};
     cancelDetailPanelResize();
     hideAccountTooltip();
@@ -509,9 +523,6 @@ function installQuotaWidget(
     state.renderedChromeKey = chromeKey;
     state.renderedPage = state.page;
     state.panelRefreshPending = false;
-    const accountHtml = state.page !== "accounts" ? "" : accounts.length
-      ? accounts.map(renderAccount).join("")
-      : '<div class="empty">暂无账号，点击下方按钮添加</div>';
     const oauthCancellable =
       state.data.operation?.state === "loading" &&
       state.data.operation?.cancellable === "oauth";
@@ -521,6 +532,21 @@ function installQuotaWidget(
     const busy = state.data.operation?.state === "loading";
     const platformId = state.data.platformId || "official";
     const official = platformId === "official";
+    const accountActions = official && state.page === "accounts" ? `
+      <div class="account-actions" role="group" aria-label="账号管理">
+        <div class="login-picker">
+          <button type="button" class="login-toggle" aria-controls="login-options" aria-expanded="false" ${busy ? "disabled" : ""}>
+            登录账号<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+          </button>
+          <div id="login-options" hidden>
+            <button type="button" class="oauth-add">OAuth</button>
+            <button type="button" aria-controls="token-import" aria-expanded="${openImport === "token-import"}">Token / JSON</button>
+            <button type="button" aria-controls="key-import" aria-expanded="${openImport === "key-import"}">API Key</button>
+          </div>
+        </div>
+        <span class="action-divider" aria-hidden="true"></span>
+        <button class="migration-open" type="button" ${!state.data.canCopyMigration || busy || !accounts.length ? "disabled" : ""}>迁移账号</button>
+      </div>` : "";
     const extraModelsPage = state.page === "extra-models";
     const wakeupPage = state.page === "wakeup";
     const migrationPage = state.page === "migration";
@@ -548,19 +574,26 @@ function installQuotaWidget(
           </div>
           ${renderPanelControls()}
         </header>
-        ${renderInstanceSwitch(platformId)}
-        <div ${official ? "" : 'style="display:none"'}>
-        <div class="account-list">${accountHtml}</div>
-        ${operation}
-        <section class="add-panel">
-          <div class="add-toolbar"><span class="add-title">账号管理</span><span class="toolbar-actions"><button class="btn migration-open" type="button" ${!state.data.canCopyMigration || busy || accounts.length === 0 ? "disabled" : ""}>迁移账号</button><button class="btn refresh-all" type="button" ${busy ? "disabled" : ""}>刷新全部</button></span></div>
-          <div class="add-options">
-            <button class="btn primary oauth-add" type="button" ${busy ? "disabled" : ""}>OpenAI OAuth</button>
-            <button class="btn local-import" type="button" ${busy ? "disabled" : ""}>导入本机登录</button>
-            <details><summary>Token / JSON</summary><form class="token-form"><textarea name="token" autocomplete="off" placeholder="粘贴迁移 JSON、auth.json、access token 或 refresh token" required ${busy ? "disabled" : ""}></textarea><button class="btn primary" type="submit" ${busy ? "disabled" : ""}>解析并导入</button></form></details>
-            <details><summary>API Key</summary><form class="api-key-form"><input name="name" placeholder="账号名称（可选）" ${busy ? "disabled" : ""}><input name="apiKey" type="password" autocomplete="off" placeholder="OpenAI API Key" required ${busy ? "disabled" : ""}><button class="btn primary" type="submit" ${busy ? "disabled" : ""}>添加 API Key</button></form></details>
+        ${renderInstanceSwitch(platformId, accountActions)}
+        <div ${official ? "" : "hidden"}>
+          <div class="login-form" id="token-import" ${openImport === "token-import" ? "" : "hidden"}>
+            <form class="token-form">
+              <textarea name="token" autocomplete="off" placeholder="粘贴迁移 JSON、auth.json、access token 或 refresh token" required ${busy ? "disabled" : ""}></textarea>
+              <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>解析并导入</button>
+            </form>
+            <button type="button" class="btn login-cancel">收起</button>
           </div>
-        </section></div>`;
+          <div class="login-form" id="key-import" ${openImport === "key-import" ? "" : "hidden"}>
+            <form class="api-key-form">
+              <input name="name" placeholder="账号名称（可选）" ${busy ? "disabled" : ""}>
+              <input name="apiKey" type="password" autocomplete="off" placeholder="OpenAI API Key" required ${busy ? "disabled" : ""}>
+              <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>添加 API Key</button>
+            </form>
+            <button type="button" class="btn login-cancel">收起</button>
+          </div>
+          ${operation}
+          <div class="account-list">${accountListHtml()}</div>
+        </div>`;
     wrap.innerHTML = `
       <button class="quota-chip" type="button" aria-label="${chipLabel}">${chip}</button>
       <section class="${popoverClass}" popover="manual" aria-label="${wakeupPage ? "账号定时唤醒" : migrationPage ? "账号迁移" : extraModelsPage ? "模型管理" : "Codex 账号与额度"}"><div class="panel-scroll">${popoverContent}${renderVersionFooter()}</div></section>`;
@@ -594,6 +627,7 @@ function installQuotaWidget(
   }
 
   function enqueue(action) {
+    if (action.type === "app-update-check" && checkingUpdate()) return;
     if (state.frozen || state.actions.length >= 100) {
       state.data.operation = { state: "error", message: "当前操作未受理，请稍后重试" };
       render({ background: true });
@@ -604,6 +638,7 @@ function installQuotaWidget(
     window.__cqiWake?.("pending");
     state.dismissed = false;
     state.pinned = true;
+    if (action.type === "app-update-check") render({ background: true });
     return id;
   }
 
@@ -754,7 +789,8 @@ function installQuotaWidget(
       return state.frozen ? null : state.actions[0] ?? null;
     },
     ack(id) {
-      if (state.actions[0]?.id === id) state.actions.shift();
+      if (state.actions[0]?.id !== id) return;
+      if (state.actions.shift().type === "app-update-check") render({ background: true });
     },
     freeze(value) {
       if (value && (state.actions.length || state.dirty.size || state.extraPlatformSaveRequest ||

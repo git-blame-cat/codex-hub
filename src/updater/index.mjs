@@ -15,6 +15,8 @@ export class Updater {
     const saved = await readJson(this.file).catch(() => ({ enabled: false, message: "设置不可读，更新已暂停" }));
     if (saved) Object.assign(this.view, { enabled: isSea() && saved.enabled === true,
       message: saved.message, failed: saved.failed, notes: saved.notes, checked: saved.checked });
+    // 旧版把检查成功的提示存进了设置，版本入口已直接展示结果。
+    if (/^(已是当前版本$|可更新至 )/.test(this.view.message)) this.view.message = "";
   }
 
   start() {
@@ -49,17 +51,32 @@ export class Updater {
   }
 
   async check(manual = false) {
+    if (manual && this.checking) await this.checking;
     if (this.closed || this.panel.paused || this.checking || this.installing || !manual && !this.view.enabled) return;
-    this.checking = true;
+    if (manual) {
+      // 用户正在重新确认目标版本，不让上次查询排队的安装抢先启动。
+      clearTimeout(this.scheduled);
+      this.deferred = false;
+    }
+    this.checking = this.checkRelease(manual).finally(() => { this.checking = null; });
+    return this.checking;
+  }
+
+  async checkRelease(manual) {
     try {
       this.release = await fetchRelease();
       if (this.closed) return;
       const { version, notes } = this.release.manifest;
-      Object.assign(this.view, { version, notes, checked: Date.now(), available: newer(version, pkg.version) });
-      await this.publish(this.view.available ? "可更新至 " + version : "已是当前版本");
-      if (this.view.available && this.view.enabled && this.view.failed !== version) this.request(false);
-    } catch { if (!this.closed) await this.publish("更新清单不可用或签名无效，已保留当前版"); }
-    finally { this.checking = false; }
+      const available = newer(version, pkg.version);
+      Object.assign(this.view, { version, notes, checked: Date.now(), available, openNotes: manual && available });
+      await this.publish("");
+      if (!manual && available && this.view.enabled && this.view.failed !== version) this.request(false);
+    } catch {
+      if (this.closed) return;
+      this.release = null;
+      Object.assign(this.view, { available: false, version: null, notes: null, openNotes: false });
+      await this.publish("更新清单不可用或签名无效，已保留当前版");
+    }
   }
 
   request(manual = true) {
@@ -70,7 +87,7 @@ export class Updater {
   }
 
   async install(manual) {
-    if (!isSea() || this.panel.paused || this.closed || this.installing || !this.release || !this.view.available ||
+    if (!isSea() || this.panel.paused || this.closed || this.checking || this.installing || !this.release || !this.view.available ||
         !manual && (!this.view.enabled || this.view.failed === this.view.version)) return;
     const unlock = acquire(join(dataRoot, "update.lock"));
     if (!unlock) return;

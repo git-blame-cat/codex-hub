@@ -54,7 +54,7 @@ function createMigration({ state, render, renderPanelControls, captureDetailPane
     const feedback = operation || (state.data.notice
       ? `<div class="instance-notice" role="status">${escapeHtml(state.data.notice)}</div>`
       : "");
-    return `<header class="panel-head"><div class="panel-title-wrap"><button class="icon-btn migration-back" type="button" aria-label="返回账号额度">←</button><div><div class="panel-title">账号迁移</div><div class="panel-subtitle">在目标设备的账号管理中粘贴 JSON 即可导入</div></div></div>${renderPanelControls()}</header>
+    return `<header class="panel-head"><div class="panel-title-wrap"><button class="icon-btn migration-back" type="button" aria-label="返回账号额度">←</button><div><div class="panel-title">账号迁移</div><div class="panel-subtitle">在目标设备选择「登录账号 → Token / JSON」导入</div></div></div>${renderPanelControls()}</header>
       <form class="migration-form">
         <div class="migration-options">
           <label class="migration-option ${mode === "temporary" ? "selected" : ""}"><input class="migration-mode" type="radio" name="migrationMode" value="temporary" ${mode === "temporary" ? "checked" : ""} ${busy ? "disabled" : ""}><span><span class="migration-option-title">临时使用</span><span class="migration-option-note">不导出 refresh token，本机账号不停止。</span></span></label>

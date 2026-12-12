@@ -185,13 +185,15 @@ const WIDGET_STYLES = {
       flex: 0 0 26px; width: 26px; height: 26px; padding: 0; line-height: 1;
     }
     .accounts-head .icon-btn svg { display: block; width: 12px; height: 12px; flex: 0 0 auto; }
-    .instance-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin: 0 0 8px; font-size: 11px; line-height: 16px; }
-    .instance-switch > * { min-width: 0; padding: 4px 8px; border: 0; border-radius: 6px; overflow-wrap: anywhere; }
+    .account-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; line-height: 16px; }
+    .instance-switch { display: flex; align-items: center; min-width: 0; gap: 3px; overflow-x: auto; scrollbar-width: thin; }
+    .instance-switch > * { flex: none; padding: 5px 8px; border: 0; border-radius: 7px; white-space: nowrap; }
     .instance-switch [aria-current] { background: rgba(128,128,128,.13); font-weight: 600; }
     .instance-open { appearance: none; background: transparent; color: inherit; opacity: .73; cursor: pointer; }
     .instance-open:hover, .instance-open:focus-visible { background: rgba(128,128,128,.1); opacity: 1; }
     .instance-notice { margin: 0 0 8px; font-size: 11px; line-height: 16px; overflow-wrap: anywhere; opacity: .8; }
-    .account-list { display: grid; gap: 8px; }
+    .account-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; container-type: inline-size; }
+    .operation + .account-list { margin-top: 9px; }
     .account-card { padding: 11px 12px; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; background: rgba(255,255,255,.025); }
     .account-card.current { border-color: rgba(217,184,255,.33); background: rgba(217,184,255,.055); }
     .account-card.transferred { opacity: .76; border-style: dashed; }
@@ -204,16 +206,22 @@ const WIDGET_STYLES = {
     button.badge { appearance: none; border: 0; cursor: pointer; font: inherit; }
     button.badge:hover { background: rgba(229,184,106,.18); }
     .expiry { margin-top: 5px; color: var(--token-text-secondary, #aaaab5); font-size: 10.5px; line-height: 15px; }
-    .account-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; white-space: nowrap; }
-    .window-list { display: grid; gap: 7px; margin-top: 9px; }
-    .window-row { display: grid; grid-template-columns: 58px 42px minmax(70px, 1fr); align-items: center; gap: 5px 8px; font-size: 11px; }
+    .account-meta { display: flex; align-items: center; justify-content: space-between; gap: 3px 10px; flex-wrap: wrap; }
+    .window-list { display: grid; gap: 9px; margin-top: 10px; }
+    .window-row { display: grid; grid-template-columns: 46px 32px minmax(40px, 1fr) auto; align-items: center; gap: 3px 8px; font-size: 11px; line-height: 16px; }
     .window-label { color: var(--token-text-secondary, #aaaab5); }
     .window-left { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
     .window-track { height: 4px; overflow: hidden; border-radius: 99px; background: rgba(255,255,255,.08); }
     .window-track i { display: block; height: 100%; border-radius: inherit; background: #d9b8ff; }
-    .window-subline { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--token-text-secondary, #aaaab5); font-size: 10.5px; line-height: 15px; }
-    .window-credit { color: var(--token-text-secondary, #aaaab5); }
-    .window-reset { margin-left: auto; text-align: right; white-space: nowrap; color: var(--token-text-secondary, #aaaab5); }
+    .window-credit, .window-reset { color: var(--token-text-secondary, #aaaab5); font-size: 10.5px; line-height: 15px; }
+    .window-reset { text-align: right; white-space: nowrap; }
+    .window-reset:empty { display: none; }
+    @container (max-width: 295px) {
+      .window-row { grid-template-columns: 42px 32px minmax(40px, 1fr); }
+      .window-reset { grid-column: 1 / -1; }
+      .account-head { flex-wrap: wrap; gap: 5px; }
+      .account-head .badges { flex-wrap: wrap; flex-shrink: 1; }
+    }
     .btn { appearance: none; border: 1px solid rgba(255,255,255,.11); border-radius: 8px; cursor: pointer; padding: 5px 9px; color: inherit; background: rgba(255,255,255,.045); font-size: 11px; }
     .btn:hover { background: rgba(255,255,255,.09); }
     .btn.primary { border-color: rgba(217,184,255,.24); color: #e5cdfd; background: rgba(217,184,255,.1); }
@@ -258,11 +266,32 @@ const WIDGET_STYLES = {
     .panel-version { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.07); color: var(--token-text-secondary, #aaaab5); font-size: 10px; font-weight: 400; }
     .panel-version-text { margin-left: auto; color: var(--token-text-secondary, #aaaab5); white-space: nowrap; }
     .panel-balance { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .add-panel { margin-top: 11px; padding-top: 11px; border-top: 1px solid rgba(255,255,255,.07); }
-    .add-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .toolbar-actions { display: flex; align-items: center; gap: 7px; }
+    .account-actions { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; }
+    .account-actions button {
+      appearance: none; display: flex; align-items: center; gap: 5px; border: 0; border-radius: 6px;
+      padding: 5px 6px; background: transparent; color: inherit; opacity: .8; font-weight: 400;
+      white-space: nowrap; cursor: pointer;
+    }
+    .account-actions button:enabled:hover, .account-actions button:focus-visible, .login-toggle[aria-expanded="true"] {
+      background: rgba(128,128,128,.1); opacity: 1;
+    }
+    .account-actions button:disabled { opacity: .36; cursor: default; }
+    .action-divider { height: 13px; width: 1px; background: rgba(128,128,140,.36); }
+    .login-picker { position: relative; }
+    .login-toggle svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .login-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+    #login-options {
+      position: absolute; z-index: 1; top: calc(100% + 4px); right: 0; width: 126px; padding: 4px;
+      background: var(--token-main-surface-primary, #24242d); border: 1px solid rgba(128,128,140,.24);
+      border-radius: 10px; box-shadow: 0 5px 18px rgba(0,0,0,.15);
+    }
+    .is-light #login-options { background: white; }
+    #login-options button { width: 100%; padding: 6px 9px; }
+    #login-options button[aria-expanded="true"] { background: rgba(128,128,128,.12); }
+    .login-form:not([hidden]) { display: grid; grid-template-columns: 1fr auto; gap: 7px; align-items: end; margin-bottom: 10px; }
+    .login-form form { display: contents; }
+    .login-form input, .login-form textarea { grid-column: 1 / -1; }
     .add-title { font-size: 12px; font-weight: 650; }
-    .add-options { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 9px; }
     .migration-form { display: grid; gap: 10px; padding: 0; }
     .migration-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .migration-option { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 8px; padding: 10px; border: 1px solid rgba(255,255,255,.08); border-radius: 11px; cursor: pointer; background: rgba(255,255,255,.025); }
@@ -425,7 +454,7 @@ const WIDGET_STYLES = {
     .quota-wrap.is-light .badge.current { color: #754694; background: rgba(116,69,143,.1); }
     .quota-wrap.is-light .badge.transferred { color: #9a6500; background: rgba(154,101,0,.09); }
     .quota-wrap.is-light .expiry, .quota-wrap.is-light .window-label, .quota-wrap.is-light .window-reset,
-    .quota-wrap.is-light .window-credit, .quota-wrap.is-light .window-subline,
+    .quota-wrap.is-light .window-credit,
     .quota-wrap.is-light summary, .quota-wrap.is-light .empty { color: #6f6f79; }
     .quota-wrap.is-light .window-track { background: rgba(0,0,0,.08); }
     .quota-wrap.is-light .window-track i { background: #9b68bb; }
@@ -454,7 +483,7 @@ const WIDGET_STYLES = {
       color: #363740; background: rgba(0,0,0,.06);
     }
     .quota-wrap.is-light .wakeup-status:not(.primary) { color: #6f6f79; }
-    .quota-wrap.is-light .add-panel, .quota-wrap.is-light .panel-version, .quota-wrap.is-light details { border-color: rgba(0,0,0,.09); }
+    .quota-wrap.is-light .panel-version, .quota-wrap.is-light details { border-color: rgba(0,0,0,.09); }
     .quota-wrap.is-light input, .quota-wrap.is-light textarea, .quota-wrap.is-light select { color: #202124; border-color: rgba(0,0,0,.13); background: rgba(0,0,0,.025); }
     .quota-wrap.is-light .operation { color: #666670; background: rgba(0,0,0,.04); }
     .quota-wrap.is-light .extra-model-progress-track { background: rgba(0,0,0,.09); }
