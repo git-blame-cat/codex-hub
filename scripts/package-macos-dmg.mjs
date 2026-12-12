@@ -50,7 +50,7 @@ export async function createMacDmg({ appPath, dmgPath, run = execFileSync, log =
     execFileSync("/bin/cp", ["-Rlp", appPath, join(stagingDir, basename(appPath))]);
     await symlink("/Applications", join(stagingDir, "Applications"));
     run("/usr/bin/hdiutil", [
-      "create", "-volname", "Codex Quota Direct", "-srcfolder", stagingDir,
+      "create", "-volname", "Codex Hub", "-srcfolder", stagingDir,
       "-fs", "HFS+", "-size", `${plan.imageMiB}m`, "-ov", "-format", "UDZO", dmgPath,
     ], { stdio: "inherit" });
     run("/usr/bin/hdiutil", ["verify", dmgPath], { stdio: "inherit" });

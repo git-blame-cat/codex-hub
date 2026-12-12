@@ -1,5 +1,11 @@
 // Browser-serializable factory: all external values arrive through this explicit boundary.
 function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLTIP_DELAY_MS }) {
+  // 缩放和跨屏移动都会改变 CSS 像素与物理像素的比例。
+  function snapToPixel(value) {
+    const ratio = window.devicePixelRatio || 1;
+    return Math.round(value * ratio) / ratio;
+  }
+
   function positionPopover(wrap) {
     const chip = wrap.querySelector(".quota-chip");
     const popover = wrap.querySelector(".quota-popover");
@@ -10,7 +16,7 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
     if (!popover.matches(":popover-open")) popover.showPopover();
     const chipRect = chip.getBoundingClientRect();
     const availableHeight = calculateMaxHeight(chipRect.top);
-    popover.style.bottom = `${Math.max(12, window.innerHeight - chipRect.top + 10)}px`;
+    popover.style.bottom = `${snapToPixel(Math.max(12, window.innerHeight - chipRect.top + 10))}px`;
     popover.style.maxHeight = `${availableHeight}px`;
     if (popover.classList.contains("detail-popover")) {
       applyDetailPanelSize(wrap, popover);
@@ -22,13 +28,13 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
   }
 
   function positionPanelHorizontal(wrap, popover) {
+    let left = 12;
     if (state.layout === "rail") {
       const chipRect = wrap.querySelector(".quota-chip").getBoundingClientRect();
       const width = popover.offsetWidth;
-      popover.style.left = `${Math.max(12, Math.min(chipRect.right + 10, window.innerWidth - width - 12))}px`;
-    } else {
-      popover.style.removeProperty("left");
+      left = Math.max(12, Math.min(chipRect.right + 10, window.innerWidth - width - 12));
     }
+    popover.style.left = `${snapToPixel(left)}px`;
   }
 
   function captureDetailPanelBaseSize(wrap) {
@@ -140,6 +146,10 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
   function dismissPanel() {
     hideAccountTooltip();
     const wrap = state.shadow?.querySelector(".quota-wrap");
+    if (state.toolsExpanded) {
+      state.toolsExpanded = false;
+      wrap?.querySelector(".tools-toggle")?.setAttribute("aria-expanded", "false");
+    }
     const login = wrap?.querySelector('.login-toggle[aria-expanded="true"]');
     if (login) {
       login.setAttribute("aria-expanded", "false");
@@ -159,9 +169,10 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
 
   function bindGeneralEvents(wrap) {
 bindDetailPanelResize(wrap);
-wrap.querySelector(".app-update-open")?.addEventListener("click", () => enqueue({ type: "app-update-check" }));
-wrap.querySelector(".silent-update")?.addEventListener("change", event => enqueue({ type: "app-update-toggle", enabled: event.target.checked }));
-wrap.querySelector(".update-install")?.addEventListener("click", () => enqueue({ type: "app-update-install" }));
+wrap.querySelector(".app-update-open")?.addEventListener("click", event => {
+  const version = event.currentTarget.dataset.version;
+  enqueue(version ? { type: "app-update-install", version } : { type: "app-update-check" });
+});
 wrap.querySelectorAll(".instance-open").forEach(button => button.addEventListener("click", () =>
   enqueue({ type: "instance-open", platformId: button.dataset.instance })));
 wrap.querySelectorAll(".safe-restart").forEach((button) => {
@@ -185,6 +196,11 @@ wrap.querySelector(".panel-scroll")?.addEventListener("scroll", hideAccountToolt
 }
 
   function bindPanelEvents(wrap) {
+    const tools = wrap.querySelector(".tools-toggle");
+    tools?.addEventListener("click", () => {
+      state.toolsExpanded = !state.toolsExpanded;
+      tools.setAttribute("aria-expanded", String(state.toolsExpanded));
+    });
 const chip = wrap.querySelector(".quota-chip");
 chip?.addEventListener("click", () => {
       if (state.pinned && !state.dismissed) { dismissPanel(); return; }
@@ -269,8 +285,8 @@ wrap.querySelector(".close-panel")?.addEventListener("click", () => {
       const above = anchor.top - bounds.height - 6;
       const top = above >= 12 ? above : Math.max(12,
         Math.min(window.innerHeight - bounds.height - 12, anchor.bottom + 6));
-      tooltip.style.left = `${Math.round(left)}px`;
-      tooltip.style.top = `${Math.round(top)}px`;
+      tooltip.style.left = `${snapToPixel(left)}px`;
+      tooltip.style.top = `${snapToPixel(top)}px`;
     }, ACCOUNT_TOOLTIP_DELAY_MS);
   }
 

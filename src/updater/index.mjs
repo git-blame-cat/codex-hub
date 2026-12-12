@@ -2,116 +2,109 @@ import { join } from "node:path";
 import { isSea } from "node:sea";
 import pkg from "../../package.json" with { type: "json" };
 import { acquire, dataRoot, readJson, writeJson } from "../platform.mjs";
-import { fetchRelease, prepare, newer, collectVersions } from "./release.mjs";
+import { fetchRelease, prepare, executable, newer, collectVersions } from "./release.mjs";
+
+const checkFailed = "暂时无法从 GitHub 检查更新，请稍后重试";
 
 export class Updater {
   constructor(panel) {
     this.panel = panel;
-    this.file = join(dataRoot, isSea() ? "update.json" : "development-update.json");
-    this.view = { dev: !isSea(), enabled: isSea(), message: "" };
+    this.view = { dev: !isSea(), message: "" };
   }
 
   async load() {
-    const saved = await readJson(this.file).catch(() => ({ enabled: false, message: "设置不可读，更新已暂停" }));
-    if (saved) Object.assign(this.view, { enabled: isSea() && saved.enabled === true,
-      message: saved.message, failed: saved.failed, notes: saved.notes, checked: saved.checked });
-    // 不跨启动显示上次的查询结果，尤其是从旧的独立渠道留下的错误。
-    if (/^(已是当前版本$|可更新至 |更新清单不可用或签名无效)/.test(this.view.message)) this.view.message = "";
+    if (!isSea()) return;
+    const file = join(dataRoot, "update.json");
+    const saved = await readJson(file).catch(() => null);
+    // 仅保留回退提示，不恢复旧版的自动安装选项、查询结果或待安装任务。
+    if (saved?.message === "新版未能接管，已恢复上一个可用版本") this.view.message = saved.message;
+    if (saved?.enabled || saved?.message) await writeJson(file, { failed: saved.failed }).catch(() => {});
   }
 
   start() {
     if (!isSea()) return;
+    void this.check();
     this.timer = setInterval(() => void this.check(), 6 * 3600000);
-    if (Date.now() - (this.view.checked || 0) > 6 * 3600000) void this.check();
     void collectVersions().catch(() => {});
-  }
-
-  publish(message) {
-    this.view.message = message;
-    this.panel.changed();
-    const { enabled, failed, notes, checked } = this.view;
-    this.save = (this.save ?? Promise.resolve()).then(() =>
-      writeJson(this.file, { enabled, message, failed, notes, checked })).catch(() => {
-        this.view.enabled = false;
-        this.view.message = "更新设置写入失败，已暂停自动安装";
-        this.panel.changed();
-      });
-    return this.save;
-  }
-
-  async toggle(enabled) {
-    if (!isSea()) return;
-    this.view.enabled = enabled;
-    if (!enabled) {
-      this.deferred = false;
-      this.controller?.abort();
-    }
-    await this.publish(enabled ? "已开启静默更新" : "已关闭自动更新");
-    if (enabled) void this.check();
   }
 
   async check(manual = false) {
     if (manual && this.checking) await this.checking;
-    if (this.closed || this.panel.paused || this.checking || this.installing || !manual && !this.view.enabled) return;
-    if (manual) {
-      // 用户正在重新确认目标版本，不让上次查询排队的安装抢先启动。
-      clearTimeout(this.scheduled);
-      this.deferred = false;
-    }
+    if (this.closed || this.panel.paused || this.checking || this.pending) return;
     this.checking = this.checkRelease(manual).finally(() => { this.checking = null; });
     return this.checking;
   }
 
   async checkRelease(manual) {
     try {
-      this.release = await fetchRelease();
+      const release = await fetchRelease();
       if (this.closed) return;
-      const version = this.release?.manifest.version ?? null;
-      const notes = this.release?.notes ?? "";
-      const available = newer(version, pkg.version);
-      Object.assign(this.view, { version, notes, checked: Date.now(), available, openNotes: manual && available });
-      await this.publish("");
-      if (!manual && available && this.view.enabled && this.view.failed !== version) this.request(false);
+      this.release = release;
+      const version = release?.manifest.version ?? null;
+      Object.assign(this.view, { version, available: newer(version, pkg.version) });
+      if (manual || this.view.message === checkFailed) this.view.message = "";
     } catch {
-      if (this.closed) return;
-      this.release = null;
-      Object.assign(this.view, { available: false, version: null, notes: null, openNotes: false });
-      this.view.message = "暂时无法从 GitHub 检查更新，请稍后重试";
-      this.panel.changed();
+      if (this.closed || !manual) return;
+      this.view.message = checkFailed;
     }
+    this.panel.changed();
   }
 
-  request(manual = true) {
-    if (!isSea() || !this.view.available) return;
-    this.manual = manual;
-    clearTimeout(this.scheduled);
-    this.scheduled = setTimeout(() => void this.install(manual), 500);
+  async request(version) {
+    if (!isSea() || this.closed || this.pending) return;
+    if (this.checking) await this.checking;
+    if (this.closed || this.pending || this.panel.paused) return;
+    // 只允许点击时显示的版本，后台检查不能创建或更换安装任务。
+    if (!this.view.available || !version || version !== this.release?.manifest.version) {
+      this.view.message = "可用版本已变化，请重新点击版本号";
+      this.panel.changed();
+      return;
+    }
+    this.pending = this.release;
+    Object.assign(this.view, { installing: true, message: "" });
+    this.panel.changed();
+    this.resumePending();
   }
 
-  async install(manual) {
-    if (!isSea() || this.panel.paused || this.closed || this.checking || this.installing || !this.release || !this.view.available ||
-        !manual && (!this.view.enabled || this.view.failed === this.view.version)) return;
-    const unlock = acquire(join(dataRoot, "update.lock"));
-    if (!unlock) return;
+  resumePending() {
+    if (!this.pending || this.scheduled || this.installing || this.closed) return;
+    // 等页面确认点击事件、窗口扫描结束后再尝试交接。
+    this.scheduled = setTimeout(() => {
+      this.scheduled = null;
+      void this.install();
+    }, 500);
+  }
+
+  async install() {
+    const release = this.pending;
+    if (!release || this.closed || this.installing || this.panel.paused) return;
+    const { version } = release.manifest;
     this.installing = true;
-    this.deferred = false;
     this.controller = new AbortController();
+    let unlock;
     try {
-      const file = await prepare(this.release, this.controller.signal);
-      if (this.closed || !manual && !this.view.enabled) return;
+      unlock = acquire(join(dataRoot, "update.lock"));
+      if (!unlock) throw new Error("正在交接面板");
+      const file = this.prepared ? null : await prepare(release, this.controller.signal);
+      if (this.closed) return;
       if (!await this.panel.freeze()) {
-        this.deferred = true;
-        await this.publish("待编辑和当前面板操作完成后更新");
+        this.prepared = true;
+        this.view.message = "保存编辑、完成当前操作后将自动继续";
         return;
       }
-      await this.panel.handoff(file, this.release.manifest.version);
+      // 待操作完成后复核已下载文件，不反复下载或请求发布接口。
+      const verified = file ?? await executable(version, release.digest);
+      if (!this.closed) await this.panel.handoff(verified, version);
     } catch {
-      if (!this.closed && !this.controller.signal.aborted) {
-        this.view.failed = this.view.version;
-        await this.publish("更新失败，已保留当前版本");
-      }
+      this.pending = null;
+      this.prepared = null;
+      Object.assign(this.view, { installing: false, message: "更新失败，已保留当前版本，点击版本号重试" });
       if (!this.closed && this.panel.paused) await this.panel.resume();
-    } finally { this.installing = false; unlock(); }
+    } finally {
+      this.installing = false;
+      unlock?.();
+      if (!this.closed) this.panel.changed();
+    }
   }
 
   close() {

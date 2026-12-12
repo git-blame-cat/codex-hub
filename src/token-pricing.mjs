@@ -235,7 +235,7 @@ export class TokenPricingManager {
   async #fetchExchangeRate() {
     if (typeof this.fetchImpl !== "function") throw new Error("当前 Node.js 环境不支持获取汇率");
     const response = await this.fetchImpl(EXCHANGE_RATE_URL, {
-      headers: { "User-Agent": "Codex-Quota-Injector/1.0" },
+      headers: { "User-Agent": "Codex-Hub/1.0" },
       signal: AbortSignal.timeout(6_000),
     });
     if (!response.ok) throw new Error(`汇率请求失败：HTTP ${response.status}`);

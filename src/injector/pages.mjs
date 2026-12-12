@@ -108,7 +108,11 @@ export class Pages {
       if (!/^[\da-f-]{36}$/.test(action.id) || typeof action.type !== "string") throw new Error("页面操作格式错误");
       if (!(await inspect(page.profile, page.entry))?.attached || page.stopped || this.panel.paused) return;
       const key = page.key + "/" + action.id;
-      await this.panel.handle(page, action, key);
+      if (action.type === "statistics") {
+        const result = await this.panel.usage.statistics(page.usage, action);
+        if (page.stopped) return;
+        await page.cdp.evaluate(widgetKey + "?.statistics?.(" + JSON.stringify(action.id) + "," + JSON.stringify(result) + ")");
+      } else await this.panel.handle(page, action, key);
       if (page.stopped) return;
       await page.cdp.evaluate(widgetKey + ".ack(" + JSON.stringify(action.id) + ")");
     }

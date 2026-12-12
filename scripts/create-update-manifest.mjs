@@ -14,8 +14,8 @@ const body = await readFile("docs/releases/" + version + ".md", "utf8");
 const assets = [];
 for (const arch of ["arm64", "x64"]) {
   const installers = [
-    `Codex-Quota-Direct-${version}-macos-${arch}.dmg`,
-    `Codex-Quota-Direct-${version}-windows-${arch}-Setup.exe`,
+    `Codex-Hub-${version}-macos-${arch}.dmg`,
+    `Codex-Hub-${version}-windows-${arch}-Setup.exe`,
   ];
   for (const name of [...installers, runtimeName("darwin", arch, version), runtimeName("win32", arch, version)]) {
     const path = join("release-assets", name);
@@ -31,7 +31,7 @@ for (const arch of ["arm64", "x64"]) {
   }
 }
 
-// 沿用 update.json 的发布列表，保留跨版本更新说明。旧版安装器无法接管 Direct 安装包。
+// 沿用 update.json 的发布列表，保留跨版本更新说明。旧版安装器无法接管 Hub 安装包。
 const releases = [{ tag_name: tag, draft: false, prerelease: false, body, assets }];
 for (let page = 1; ; page++) {
   const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=100&page=${page}`, {
@@ -49,7 +49,7 @@ for (let page = 1; ; page++) {
 
 releases.sort((a, b) => newer(a.tag_name.slice(1), b.tag_name.slice(1)) ? -1 :
   newer(b.tag_name.slice(1), a.tag_name.slice(1)) ? 1 : 0);
-const direct = { product, repository, launcher: 1, storage: 1, control: 1 };
-const manifest = JSON.stringify({ schemaVersion: 1, version, direct, releases });
+const hub = { product, repository, launcher: 1, storage: 1, control: 1 };
+const manifest = JSON.stringify({ schemaVersion: 1, version, hub, releases });
 if (Buffer.byteLength(manifest) > 8 * 1024 * 1024) throw new Error("更新清单过大");
 await writeFile("release-assets/update.json", manifest);

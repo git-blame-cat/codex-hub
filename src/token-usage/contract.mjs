@@ -1,5 +1,5 @@
 // 1.x 独立分平台账目，响应摘要与文件游标同步提交。
-export const CACHE_VERSION = 36;
+export const CACHE_VERSION = 37;
 export const MAX_VIEW_TURNS = 120;
 export const READ_CHUNK_BYTES = 1024 * 1024;
 export const MAX_ROLLOUT_METADATA_BYTES = 4 * 1024 * 1024;

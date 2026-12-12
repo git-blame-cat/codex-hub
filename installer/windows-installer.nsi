@@ -1,7 +1,7 @@
 Unicode True
 RequestExecutionLevel user
-!define PRODUCT "Codex Quota Direct"
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexQuotaDirect"
+!define PRODUCT "Codex Hub"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexHub"
 Name "${PRODUCT} ${VERSION} (${ARCH})"
 OutFile "${OUTPUT_EXE}"
 Icon "${APP_ICON}"
@@ -36,7 +36,7 @@ Section "Install"
   Goto done
   failed:
     SetErrorLevel 1
-    Abort "Installation failed. Close Codex Quota Direct before reinstalling."
+    Abort "Installation failed. Close Codex Hub before reinstalling."
   done:
 SectionEnd
 
@@ -46,7 +46,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${PRODUCT}.exe"
   IfErrors 0 +3
     SetErrorLevel 1
-    Abort "Close Codex Quota Direct before uninstalling."
+    Abort "Close Codex Hub before uninstalling."
   Delete "$DESKTOP\${PRODUCT}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$INSTDIR\AppIcon.ico"

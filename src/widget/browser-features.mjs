@@ -5,6 +5,7 @@ import { createUsageDetails } from "./usage-details.mjs";
 import { createMigration } from "./migration.mjs";
 import { createWakeup } from "./wakeup.mjs";
 import { createAccounts } from "./accounts.mjs";
+import { createStatistics } from "./statistics.mjs";
 import { createTooltipPosition } from "./tooltip-position.mjs";
 import { createConversationUsage } from "./conversation-usage.mjs";
 import { createUsageTooltip } from "./usage-tooltip.mjs";
@@ -21,6 +22,7 @@ const WIDGET_FEATURES = {
   migration: createMigration,
   wakeup: createWakeup,
   accounts: createAccounts,
+  statistics: createStatistics,
   tooltip_position: createTooltipPosition,
   conversation_usage: createConversationUsage,
   usage_tooltip: createUsageTooltip,

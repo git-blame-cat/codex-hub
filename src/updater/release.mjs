@@ -29,7 +29,7 @@ function releaseAsset(release, version) {
 }
 
 function checkManifest(manifest, version) {
-  const meta = manifest?.direct;
+  const meta = manifest?.hub;
   if (!versionPattern.test(version) || manifest?.version !== version || meta?.product !== product ||
       meta.repository !== repository || meta.launcher !== 1 || meta.storage !== 1 || meta.control !== 1) {
     throw new Error("更新清单与当前环境不兼容");
@@ -59,19 +59,16 @@ export async function fetchRelease() {
     if (!/^v1\.\d+\.\d+$/.test(latest.tag_name)) throw new Error("发布版本不兼容");
     response = await fetch(releasesUrl + "/download/" + latest.tag_name + "/update.json", { signal });
   }
-  const { schemaVersion, version, direct, releases } = await readRelease(response);
+  const { schemaVersion, version, hub, releases } = await readRelease(response);
   if (schemaVersion !== 1 || typeof version !== "string" || !Array.isArray(releases) || releases[0]?.tag_name !== "v" + version) {
     throw new Error("更新清单格式无效");
   }
   // 原仓库在首次发布 1.x 前仍提供 0.x 清单，不将旧版当作可用更新。
   if (/^0\.\d+\.\d+$/.test(version)) return null;
-  const manifest = { version, direct, release: releases[0] };
-  checkManifest(manifest, version);
-  const notes = releases.filter(item => {
-    const candidate = item.tag_name?.slice(1);
-    return !item.draft && !item.prerelease && newer(candidate, pkg.version) && !newer(candidate, version);
-  }).map(item => item.body).join("\n\n");
-  return { manifest, notes };
+  if (!hub && versionPattern.test(version) && !newer(version, pkg.version)) return null;
+  const manifest = { version, hub, release: releases[0] };
+  const asset = checkManifest(manifest, version);
+  return { manifest, digest: asset.digest };
 }
 
 export async function executable(version, expectedDigest) {

@@ -53,7 +53,10 @@ export class Panel {
   }
 
   changed() {
-    if (!this.paused && this.modelView) this.pages.update();
+    if (!this.paused && this.modelView) {
+      this.usage.syncQuota(this.accounts);
+      this.pages.update();
+    }
   }
 
   async start(explicit, expectedPages) {
@@ -159,7 +162,7 @@ export class Panel {
       this.pages.attach(item.entry, this.models.settings.platforms.find(p => p.id === item.id)?.preset)));
     await this.pages.health();
     this.changed();
-    if (this.updater.deferred) this.updater.request(this.updater.manual);
+    this.updater.resumePending();
   }
 
   async balance(force = false) {
@@ -223,8 +226,7 @@ export class Panel {
         this.followStartup(a.platformId);
         return;
       case "app-update-check": return this.updater.check(true);
-      case "app-update-toggle": return this.updater.toggle(a.enabled === true);
-      case "app-update-install": return this.updater.request();
+      case "app-update-install": return this.updater.request(a.version);
       case "extra-platform-models-refresh": return this.models.refreshPresetModels(a.platform, a.id);
       case "extra-model-detect": return this.models.detectModel(a.platform, a.modelId, { requestId: a.requestId });
       case "extra-deepseek-refresh-balance": return this.balance(true);
@@ -290,9 +292,14 @@ export class Panel {
     }
   }
 
+  get busy() {
+    return !!(this.operations || this.accounts.busy || this.instances.opening.size || this.balanceTask ||
+      this.models.probes?.size || this.discovery || this.restarting ||
+      [...this.pages.connections.values()].some(page => page.draining));
+  }
+
   async freeze() {
-    if (this.paused || this.legacy || !this.started || this.operations || this.accounts.busy || this.instances.opening.size || this.balanceTask ||
-        this.models.probes?.size || this.discovery || this.restarting) return false;
+    if (this.closed || this.paused || this.legacy || !this.started || this.busy) return false;
     this.paused = this.accounts.paused = this.accounts.wakeup.paused = true;
     this.accounts.wakeup.schedule();
     const frozen = await this.pages.freeze(true).catch(() => false);
@@ -336,7 +343,6 @@ export class Panel {
     await this.discovery;
     await this.pages.close(replace);
     await this.usage.close();
-    await this.updater.save?.catch(() => {});
     await this.accounts.manager.store.writeQueue;
     this.actions.close();
   }

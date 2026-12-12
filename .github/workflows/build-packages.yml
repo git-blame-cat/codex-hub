@@ -84,13 +84,13 @@ jobs:
           grep " ${archive}$" SHASUMS256.txt | shasum -a 256 -c -
           tar -xzf "${archive}"
 
-      - name: Build native injector
+      - name: Build native Hub runtime
         shell: bash
         run: |
           set -euo pipefail
           npm run build:sea -- \
             --node-binary "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}/bin/node" \
-            --output "build/native/Codex Quota Injector-${{ matrix.architecture }}"
+            --output "build/native/Codex Hub-${{ matrix.architecture }}"
 
       - name: Package architecture DMG
         shell: bash
@@ -98,19 +98,19 @@ jobs:
           set -euo pipefail
           npm run package:macos -- \
             --architecture "${{ matrix.architecture }}" \
-            --input-executable "build/native/Codex Quota Injector-${{ matrix.architecture }}" \
+            --input-executable "build/native/Codex Hub-${{ matrix.architecture }}" \
             --node-license "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}/LICENSE" \
             --output-dir "release/macos-${{ matrix.architecture }}"
 
       - name: Upload macOS package
         uses: actions/upload-artifact@v4
         with:
-          name: codex-quota-injector-macos-${{ matrix.architecture }}
+          name: codex-hub-macos-${{ matrix.architecture }}
           retention-days: 30
           if-no-files-found: error
           path: |
             release/macos-${{ matrix.architecture }}/*.dmg
-            release/macos-${{ matrix.architecture }}/codex-quota-direct-*
+            release/macos-${{ matrix.architecture }}/codex-hub-*
 
   windows:
     name: Windows ${{ matrix.architecture }} Setup
@@ -160,7 +160,7 @@ jobs:
         run: |
           $arch = "${{ matrix.architecture }}"
           $runtime = "build/node-runtimes/node-v$env:NODE_RUNTIME_VERSION-win-$arch"
-          $binary = "build/native/Codex Quota Direct-$arch.exe"
+          $binary = "build/native/Codex Hub-$arch.exe"
           npm run build:sea -- --node-binary "$runtime/node.exe" --output "$binary"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run package:windows -- --architecture "$arch" --input-executable "$binary" --node-license "$runtime/LICENSE" --output-dir "release/windows-$arch"
@@ -168,7 +168,7 @@ jobs:
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
-          name: codex-quota-injector-windows-${{ matrix.architecture }}
+          name: codex-hub-windows-${{ matrix.architecture }}
           retention-days: 30
           if-no-files-found: error
           path: release/windows-${{ matrix.architecture }}/*.exe
@@ -189,7 +189,7 @@ jobs:
       - name: Download packages
         uses: actions/download-artifact@v4
         with:
-          pattern: codex-quota-injector-*
+          pattern: codex-hub-*
           path: release-assets
           merge-multiple: true
 
@@ -212,7 +212,7 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           tag="v$version"
           notes="docs/releases/$version.md"
-          title="Codex Quota Direct $version"
+          title="Codex Hub $version"
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then exit 1; fi
 
           if draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"; then

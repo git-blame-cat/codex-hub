@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func launchWorker() {
-    guard let workerPath = Bundle.main.path(forResource: "Codex Quota Direct Worker", ofType: nil) else {
+    guard let workerPath = Bundle.main.path(forResource: "Codex Hub Worker", ofType: nil) else {
       showStartupFailure("正式包缺少启动 Worker。")
       NSApp.terminate(nil)
       return
@@ -37,9 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.workers.removeAll { $0 === terminatedProcess }
         if terminatedProcess.terminationReason == .exit &&
            terminatedProcess.terminationStatus != 0 {
-          let message = terminatedProcess.terminationStatus == 20
-            ? "请先让旧版任务完成，退出旧注入器及其运行链路后重新打开。"
-            : "启动进程异常退出（状态码 \(terminatedProcess.terminationStatus)）。"
+          let message: String
+          switch terminatedProcess.terminationStatus {
+          case 20: message = "请先让旧版任务完成，退出旧注入器及其运行链路后重新打开。"
+          case 21: message = "旧版数据迁移未完成。请保存编辑，等第三方平台任务完成并正常退出对应窗口，再核对新旧目录后重新打开。"
+          default: message = "启动进程异常退出（状态码 \(terminatedProcess.terminationStatus)）。"
+          }
           self.showStartupFailure(message)
         }
         if self.workers.isEmpty {
@@ -63,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSApp.activate(ignoringOtherApps: true)
     let alert = NSAlert()
     alert.alertStyle = .critical
-    alert.messageText = "Codex Quota Direct 启动失败"
+    alert.messageText = "Codex Hub 启动失败"
     alert.informativeText = reason
     alert.addButton(withTitle: "知道了")
     alert.runModal()

@@ -13,7 +13,11 @@ async function fetchQuota(account) {
     usage.rate_limit?.primary_window,
     usage.rate_limit?.secondary_window,
   ]
-    .filter(Boolean)
+    .filter(window => {
+      const value = window?.used_percent;
+      if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return false;
+      return Number(value) >= 0 && Number(value) <= 100;
+    })
     .map(normalizeUsageWindow);
   const credits = normalizeCredits(usage.credits);
   return { windows, planType: usage.plan_type ?? null, credits };
@@ -89,7 +93,7 @@ function normalizeUsageWindow(window) {
 
 function formatWindow(minutes) {
   if (!Number.isFinite(minutes) || minutes <= 0) return "Usage";
-  if (minutes >= 10_079) return "Weekly";
+  if (minutes === 10_079 || minutes === 10_080) return "Weekly";
   if (minutes % 1_440 === 0) return `${minutes / 1_440}d`;
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return `${minutes}m`;

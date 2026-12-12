@@ -1,3 +1,5 @@
+import { statisticsStyles } from "./statistics-styles.mjs";
+
 const WIDGET_STYLES = {
   globalStyleText: `
     button:has(+ #codex-quota-injector-root[data-layout="legacy"]) {
@@ -24,7 +26,10 @@ const WIDGET_STYLES = {
     }
   `,
   styleText: `
-    :host { display: inline-flex; flex: 0 0 auto; align-items: center; align-self: center; margin-left: auto; height: var(--height-token-row, 29px); }
+    :host {
+      --quota-ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+      display: inline-flex; flex: 0 0 auto; align-items: center; align-self: center; margin-left: auto; height: var(--height-token-row, 29px);
+    }
     :host([data-layout="rail"]) { margin-left: 0; width: 36px; height: auto; }
     * { box-sizing: border-box; }
     button, input, textarea, select { font: inherit; }
@@ -92,6 +97,7 @@ const WIDGET_STYLES = {
     .is-critical { color: #dc4c3f !important; }
     .quota-popover {
       position: fixed; inset: auto auto 58px 12px; margin: 0;
+      font-family: var(--quota-ui-font);
       display: flex; flex-direction: column;
       width: min(430px, calc(100vw - 24px)); max-height: 720px; overflow: hidden;
       padding: 0; border-radius: 16px;
@@ -118,7 +124,7 @@ const WIDGET_STYLES = {
       background-clip: content-box;
     }
     .quota-wrap.is-open .quota-popover {
-      opacity: 1; visibility: visible; transform: translateY(0) scale(1); pointer-events: auto;
+      opacity: 1; visibility: visible; transform: none; pointer-events: auto;
     }
     .quota-wrap.is-dismissed .quota-popover {
       opacity: 0; visibility: hidden; transform: translateY(5px) scale(.985); pointer-events: none;
@@ -128,7 +134,6 @@ const WIDGET_STYLES = {
     .panel-title { font-size: 14px; font-weight: 700; }
     .panel-title-wrap { display: flex; align-items: baseline; min-width: 0; gap: 7px; }
     .panel-subtitle { margin-top: 3px; color: var(--token-text-secondary, #aaaab5); font-size: 10px; font-weight: 400; }
-    .panel-count { margin-left: 6px; color: var(--token-text-secondary, #aaaab5); font-size: 12px; font-weight: 500; }
     .panel-controls { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
     .turn-state-status {
       display: inline-flex; align-items: center; justify-content: center;
@@ -169,22 +174,28 @@ const WIDGET_STYLES = {
     .host-health-open-logs:hover { text-decoration: underline; }
     .icon-btn { appearance: none; width: 26px; height: 26px; border: 0; border-radius: 8px; cursor: pointer; color: inherit; background: transparent; }
     .icon-btn:hover { background: rgba(255,255,255,.07); }
-    .provider-icon-btn {
-      display: inline-flex; align-items: center; justify-content: center;
-      border: 0; color: var(--token-text-secondary, #777780);
-      background: transparent;
-      font: 650 11px/1 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      letter-spacing: -.35px;
+    .accounts-head { gap: 6px; }
+    .accounts-head .panel-title {
+      display: flex; align-items: center; height: 26px; line-height: 1; white-space: nowrap;
+      /* 中文字面在行框中略偏下，向上补偿 1px，与右侧图标的中心对齐。 */
+      padding-bottom: 2px;
     }
-    .provider-icon-btn:hover, .provider-icon-btn:focus-visible {
-      color: inherit; background: rgba(255,255,255,.07); outline: none;
+    .header-tools, .accounts-head .panel-controls {
+      display: flex; align-items: center; gap: 1px; color: #bcbcc7;
     }
-    .accounts-head, .accounts-head .panel-title-wrap { align-items: center; }
-    .accounts-head .icon-btn {
+    .header-tools { margin-left: auto; }
+    .accounts-head .panel-controls::before {
+      content: ""; width: 1px; height: 13px; margin-right: 5px; background: rgba(128,128,138,.24);
+    }
+    /* 省略号先获得键盘焦点，工具向左展开，右侧按钮位置不变。 */
+    .header-actions { display: none; order: -1; gap: 1px; }
+    .tools-toggle[aria-expanded="true"] + .header-actions { display: flex; }
+    .header-tools .icon-btn:not([hidden]), .panel-controls .icon-btn {
       display: inline-flex; align-items: center; justify-content: center;
       flex: 0 0 26px; width: 26px; height: 26px; padding: 0; line-height: 1;
     }
-    .accounts-head .icon-btn svg { display: block; width: 12px; height: 12px; flex: 0 0 auto; }
+    .accounts-head .icon-btn:is(:hover, :focus-visible, [aria-expanded="true"]) { color: #f4f4f7; }
+    .header-tools svg, .panel-controls svg { display: block; flex: none; }
     .account-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; line-height: 16px; }
     .instance-switch { display: flex; align-items: center; min-width: 0; gap: 3px; overflow-x: auto; scrollbar-width: thin; }
     .instance-switch > * { flex: none; padding: 5px 8px; border: 0; border-radius: 7px; white-space: nowrap; }
@@ -476,12 +487,8 @@ const WIDGET_STYLES = {
     .quota-wrap.is-light .account-remove:hover { background: rgba(181,61,53,.09); }
     .quota-wrap.is-light .account-tooltip { color: #202124; background: #fff; border-color: rgba(0,0,0,.12); box-shadow: 0 6px 20px rgba(0,0,0,.12); }
     .quota-wrap.is-light .icon-btn:hover { background: rgba(0,0,0,.06); }
-    .quota-wrap.is-light .provider-icon-btn {
-      color: #70717c; background: transparent;
-    }
-    .quota-wrap.is-light .provider-icon-btn:hover, .quota-wrap.is-light .provider-icon-btn:focus-visible {
-      color: #363740; background: rgba(0,0,0,.06);
-    }
+    .quota-wrap.is-light .accounts-head :is(.header-tools, .panel-controls) { color: #656570; }
+    .quota-wrap.is-light .accounts-head .icon-btn:is(:hover, :focus-visible, [aria-expanded="true"]) { color: #212125; }
     .quota-wrap.is-light .wakeup-status:not(.primary) { color: #6f6f79; }
     .quota-wrap.is-light .panel-version, .quota-wrap.is-light details { border-color: rgba(0,0,0,.09); }
     .quota-wrap.is-light input, .quota-wrap.is-light textarea, .quota-wrap.is-light select { color: #202124; border-color: rgba(0,0,0,.13); background: rgba(0,0,0,.025); }
@@ -498,6 +505,7 @@ const WIDGET_STYLES = {
     .quota-wrap.is-light .model-card.overridden { border-color: rgba(116,69,143,.35); background: rgba(116,69,143,.055); }
     .quota-wrap.is-light .model-value { background: rgba(0,0,0,.04); }
     .quota-wrap.is-light .context-edit-form, .quota-wrap.is-light .context-advanced { border-color: rgba(0,0,0,.09); }
+    ${statisticsStyles}
   `,
 };
 

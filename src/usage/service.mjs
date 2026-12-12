@@ -3,6 +3,8 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { once } from "node:events";
 import { Ledger } from "./ledger.mjs";
+import { QuotaHistory } from "./quota-history.mjs";
+import { timeStatistics } from "./statistics.mjs";
 import { TokenPricingManager } from "../token-pricing.mjs";
 import { TOKEN_USAGE_PROCESS_PROTOCOL_VERSION as protocol } from "../token-usage/process-contract.mjs";
 import { hash, profileFor } from "../instances/local.mjs";
@@ -23,6 +25,43 @@ export async function runUsage() {
   async function register({ id, boot, preset }) {
     const profile = await profileFor(id);
     const ledger = new Ledger(profile, pricing, preset);
+    let history, quotaError, lastRate, ready = false;
+    function quota(data) {
+      if (id !== "official") return;
+      try {
+        if (data) {
+          history ??= new QuotaHistory(ledger);
+          history.update(data);
+          quotaError = null;
+        }
+        if (!ready || !history || quotaError) return;
+        const { capacities } = history.view();
+        lastRate = pricing.exchangeRate.rate;
+        void send({ id, boot, seq: ++seq, capacities, rate: lastRate });
+      } catch {
+        quotaError = "额度历史暂不可用";
+        void send({ id, boot, seq: ++seq, capacities: [] });
+      }
+    }
+
+    function statistics({ request, query }) {
+      let result;
+      try {
+        if (!ready) result = { error: "正在整理本机账目，请稍后刷新" };
+        else if (query.preset === "history") {
+          if (id !== "official" || !history || quotaError) {
+            result = { error: quotaError || "正在核对官方账号，请稍后刷新" };
+          } else {
+            if (query.remove) {
+              history.dismiss(query.remove);
+              quota();
+            }
+            result = history.view();
+          }
+        } else result = timeStatistics(ledger, query);
+      } catch { result = { error: "读取统计失败，请稍后刷新" }; }
+      return send({ id, boot, seq: ++seq, request, result: { ...result, exchange: pricing.exchangeRate } });
+    }
     const paths = new Set();
     const visibleFiles = new Map();
     let timer, watcher, all = true, force = true, active, stopped = false, thread;
@@ -37,6 +76,10 @@ export async function runUsage() {
         try {
           const changed = await ledger.scan(selected);
           if (stopped) return;
+          if (!ready || (history && (ledger.changedFrom <= history.lastSample || lastRate !== pricing.exchangeRate.rate))) {
+            ready = true;
+            quota();
+          }
           // macOS 的目录事件可能等到文件关闭才到达。只对可见对话跟踪追加写入。
           if (!selected.length) {
             for (const [path, listener] of visibleFiles) {
@@ -93,7 +136,7 @@ export async function runUsage() {
       if (!watcher) attach();
       if (watcher) { clearInterval(firstSession); schedule(null, true); }
     }, 2500);
-    sources.set(id, { boot, schedule, select(value) { thread = value; ledger.threads = value; schedule(null, true); },
+    sources.set(id, { boot, schedule, quota, statistics, select(value) { thread = value; ledger.threads = value; schedule(null, true); },
       async close() {
         stopped = true;
         clearInterval(discover);
@@ -102,6 +145,7 @@ export async function runUsage() {
         watcher?.close();
         for (const [path, listener] of visibleFiles) unwatchFile(path, listener);
         await active;
+        history?.close();
         ledger.close();
       } });
     schedule();
@@ -118,6 +162,8 @@ export async function runUsage() {
         await register(msg);
       } else if (source?.boot === msg.boot) {
         if (msg.op === "select") source.select(msg.thread);
+        if (msg.op === "quota") source.quota(msg.data);
+        if (msg.op === "statistics") await source.statistics(msg);
         if (msg.op === "close") { await source.close(); sources.delete(msg.id); }
       }
     } catch { await send({ id: msg.id, boot: msg.boot, seq: 1, error: "统计目录不可用" }); }

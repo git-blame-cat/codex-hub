@@ -9,7 +9,8 @@ import { acquire, dataRoot, privateDir, readJson, writeJson, legacyRunning } fro
 import { panelSocket, query, serve, profileFor, socketRoot } from "./instances/local.mjs";
 import { inspect } from "./instances/desktop.mjs";
 import { current, executable, pointerPath, newer } from "./updater/release.mjs";
-import { showLaunchError } from "./windows.mjs";
+import { showLaunchError, retirePreviousInstaller } from "./windows.mjs";
+import { migratePrevious, MigrationError, requireMigrationComplete } from "./migrate-direct.mjs";
 import { CdpClient, pages } from "./cdp-client.mjs";
 
 const panelLock = join(dataRoot, "panel.lock");
@@ -17,9 +18,25 @@ const updateLock = join(dataRoot, "update.lock");
 const role = process.argv[2] ?? (isSea() && process.platform === "win32" ? "--explicit-start" : null);
 const version = pkg.version;
 
+class LaunchError extends Error {}
+
+function windowsLaunchMessage(error) {
+  // 外部命令的原始异常可能包含整段脚本和用户路径，只显示已知原因。
+  if (error instanceof LaunchError || error instanceof MigrationError) return error.message;
+  if (error.message?.startsWith("无法确认数据目录归属")) return "无法确认数据目录的所有者。请用原来的 Windows 账号打开面板。";
+  if (error.message?.startsWith("未能确认数据目录的私有权限")) return "无法确认数据目录的私有权限。请检查当前用户对应用数据目录的访问权限。";
+  if (error.message === "私有目录真实路径不符合要求") return "应用数据目录路径异常，请检查是否使用了目录链接。";
+  if (error.code === "EACCES" || error.code === "EPERM") return "Windows 拒绝访问，请检查当前用户对应用及数据目录的权限。";
+  if (error.errcode === 5 || error.errcode === 6) return "面板数据库正被占用，请稍后重新打开面板。";
+  const code = /^[A-Z][A-Z0-9_]{1,39}$/.test(error.code) ? "（" + error.code + "）" : "";
+  return "面板启动失败" + code + "，请稍后重试。";
+}
+
 async function reportLaunchError(message) {
   console.error(message);
-  if (process.platform === "win32" && isSea() && role === "--explicit-start") await showLaunchError(message);
+  if (process.platform === "win32" && isSea() && (role === "--explicit-start" || role === "--installed")) {
+    await showLaunchError(message);
+  }
 }
 
 async function startPanel(explicit, release, expectedPages = [], previousWidget) {
@@ -38,16 +55,20 @@ async function startPanel(explicit, release, expectedPages = [], previousWidget)
   listener = await serve(panelSocket, async request => {
     if (request.op === "quota") return { ok: true, windows: panel.accounts.manager.getViewModel().windows };
     if (request.op === "status") return {
-      ok: true, version, dev: !isSea(), ready: !!panel.started, attached: panel.pages.connections.size,
+      ok: true, version, pid: process.pid, dev: !isSea(), ready: !!panel.started, attached: panel.pages.connections.size,
       instances: panel.choices.map(({ name, state }) => ({ name, state })),
       message: panel.message("official") || undefined,
     };
-    if (!panel.started || panel.paused) return { ok: false };
+    if (!panel.started || panel.paused) return { ok: false, reason: "busy" };
     if (request.op === "focus") {
       await panel.instances.open("official");
       return { ok: true };
     }
-    if (request.op !== "replace" || ending || panel.updater.installing || !await panel.freeze()) return { ok: false };
+    if (request.op !== "replace" || (request.pid !== undefined && request.pid !== process.pid)) {
+      return { ok: false, reason: "changed" };
+    }
+    if (ending || panel.updater.pending || panel.busy) return { ok: false, reason: "busy" };
+    if (!await panel.freeze()) return { ok: false, reason: "pending" };
     setImmediate(() => void close(true).then(() => process.exit(0)));
     return { ok: true };
   });
@@ -256,6 +277,33 @@ async function devSession(session) {
   else process.exit(0);
 }
 
+async function panelRequest(request, socket = panelSocket) {
+  try { return await query(socket, request); }
+  catch { throw new LaunchError("暂时无法连接已运行的面板，请稍后重新打开。"); }
+}
+
+async function replacePanel(owner, socket = panelSocket) {
+  // 旧版只返回 ok。重试前重新确认版本和面板类型。
+  const deadline = Date.now() + 8000;
+  for (;;) {
+    const result = await panelRequest({ op: "replace", pid: owner.pid ?? null }, socket);
+    if (result.ok) return;
+    if (result.reason === "pending") throw new LaunchError("面板仍有未保存的编辑或未确认的操作，请处理后重新打开。");
+    if (result.reason === "changed") throw new LaunchError("面板已切换，请重新打开。");
+    if (Date.now() >= deadline || (!owner.dev && socket === panelSocket)) {
+      throw new LaunchError(result.reason === "busy" ? "面板仍在处理其他操作，请稍后重新打开。" :
+        "请先保存面板中的编辑，等待当前操作完成后重新打开。");
+    }
+    await delay(400);
+    if (!owner.pid) {
+      const current = await panelRequest({ op: "status" }, socket);
+      if (!current.ok || current.dev !== owner.dev || current.version !== owner.version || current.pid) {
+        throw new LaunchError("面板已切换，请重新打开。");
+      }
+    }
+  }
+}
+
 async function run() {
   if (!["darwin", "win32"].includes(process.platform)) throw new Error("当前仅支持 macOS 和 Windows");
   process.umask(0o077);
@@ -268,7 +316,10 @@ async function run() {
   if (role === "--provider") return (await import("./instances/manager.mjs")).runProvider();
   if (role === "--usage") return (await import("./usage/service.mjs")).runUsage();
   if (role === "--candidate") return candidate();
-  if (role === "--dev-candidate" && !isSea() && process.send) return devSession(null);
+  if (role === "--dev-candidate" && !isSea() && process.send) {
+    await requireMigrationComplete();
+    return devSession(null);
+  }
   if (!["--attach", "--explicit-start", "--restore", "--installed"].includes(role)) throw new Error("缺少启动方式");
   if (await legacyRunning()) {
     await reportLaunchError("请先正常退出旧注入器及其链路，现有桌面保持运行");
@@ -276,6 +327,23 @@ async function run() {
     return;
   }
   const explicit = role === "--explicit-start" || role === "--installed";
+  if (role === "--explicit-start" || role === "--attach") {
+    try {
+      await migratePrevious(async socket => {
+        const owner = await panelRequest({ op: "status" }, socket);
+        if (!owner.ok || !/^1\./.test(owner.version)) throw new MigrationError("无法核实旧版面板，已暂停迁移。");
+        await replacePanel(owner, socket);
+      });
+    } catch (error) {
+      if (process.platform === "darwin" && isSea()) {
+        console.error(error.message);
+        process.exitCode = 21;
+        return;
+      }
+      if (error instanceof MigrationError || error instanceof LaunchError || !isSea()) throw error;
+      throw new LaunchError("旧版数据迁移未完成，请检查目录权限和文件占用后重新打开 Codex Hub。");
+    }
+  }
   if (role !== "--restore") {
     const guard = acquire(updateLock);
     if (!guard) {
@@ -310,29 +378,34 @@ async function run() {
   }
   let release = acquire(panelLock);
   if (!release) {
-    const owner = await query(panelSocket, { op: "status" });
-    if (!owner.ok) throw new Error("无法确认面板所有者");
+    const owner = await panelRequest({ op: "status" });
+    if (!owner.ok) throw new LaunchError("无法确认当前面板状态，请稍后重新打开。");
     if (isSea() && !owner.dev) {
-      if (explicit) await query(panelSocket, { op: "focus" });
+      if (explicit && !(await panelRequest({ op: "focus" })).ok) {
+        throw new LaunchError("面板已在运行，暂时无法打开官方窗口，请稍后重试。");
+      }
       return;
     }
-    if (!(await query(panelSocket, { op: "replace" })).ok) throw new Error("存在未完成的编辑或操作，请稍后重新打开面板");
+    await replacePanel(owner);
     for (let i = 0; i < 100 && !release; i++) {
       await delay(100);
       release = acquire(panelLock);
     }
-    if (!release) throw new Error("未接管面板，保留原实例");
+    if (!release) throw new LaunchError("面板交接尚未完成，请稍后重新打开。");
   }
   const session = await startPanel(explicit, release);
   if (!isSea() && process.send) await devSession(session);
 }
 
-run().then(() => {
+run().then(async () => {
   if (role === "--installed" && process.connected) process.send({ phase: "active" });
+  if (role === "--explicit-start" && !process.exitCode && isSea() && process.platform === "win32") {
+    await retirePreviousInstaller().catch(() => {});
+  }
 }).catch(async error => {
   if (!["--provider", "--usage", "--candidate"].includes(role)) {
     await reportLaunchError(isSea() && process.platform === "win32"
-      ? "面板启动失败，请检查当前用户的应用目录权限，或在当前操作完成后重试。"
+      ? windowsLaunchMessage(error)
       : "[启动] " + error.message);
   }
   process.exit(1);

@@ -26,7 +26,7 @@ if (bytes.toString("ascii", 0, 2) !== "MZ" || bytes.toString("ascii", pe, pe + 4
 await mkdir(dir, { recursive: true });
 const runtime = join(dir, name);
 await copyFile(input, runtime);
-const installer = join(dir, "Codex-Quota-Direct-" + pkg.version + "-windows-" + arch + "-Setup.exe");
+const installer = join(dir, "Codex-Hub-" + pkg.version + "-windows-" + arch + "-Setup.exe");
 const makensis = process.env.MAKENSIS || join(process.env["ProgramFiles(x86)"] || process.env.ProgramFiles, "NSIS", "makensis.exe");
 execFileSync(makensis, [
   "/DVERSION=" + pkg.version, "/DARCH=" + arch, "/DAPP_ICON=" + join(root, "assets", "AppIcon.ico"),

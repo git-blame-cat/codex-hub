@@ -12,7 +12,8 @@ import { atomicWrite } from "./account-manager/contract.mjs";
 export const run = promisify(execFile);
 const windows = process.platform === "win32";
 const support = join(homedir(), "Library", "Application Support");
-export const dataRoot = join(windows ? localData : support, "Codex Quota Direct");
+export const dataRoot = join(windows ? localData : support, "Codex Hub");
+export const previousRoot = join(windows ? localData : support, "Codex Quota Direct");
 let rootPermissions;
 export const officialHome = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
 export const runtimeArgs = isSea() ? [] : [process.argv[1]];
@@ -39,10 +40,15 @@ export async function resolveCodexCliExecutable(app) {
 
 export async function privateDir(path) {
   await mkdir(path, { mode: 0o700, recursive: true });
+  return verifyPrivateDir(path);
+}
+
+export async function verifyPrivateDir(path) {
   const stat = await lstat(path);
   if (!stat.isDirectory() || !samePath(await realpath(path), path)) throw new Error("私有目录真实路径不符合要求");
   if (windows) {
     if (path === dataRoot) await (rootPermissions ??= protectRoot(path));
+    if (path === previousRoot) await protectRoot(path, true);
   } else if (stat.uid !== process.getuid() || (stat.mode & 0o077)) {
     throw new Error("私有目录权限不符合要求");
   }

@@ -1,5 +1,5 @@
 // Browser-serializable factory: all external values arrive through this explicit boundary.
-function createAccounts({ state, renderWakeupStatus, enqueue, formatReset, formatExpiry, formatUpdatedAt, formatPlan, levelClass, number, escapeHtml }) {
+function createAccounts({ state, renderCapacity, renderWakeupStatus, enqueue, formatReset, formatExpiry, formatUpdatedAt, formatPlan, levelClass, number, escapeHtml }) {
   function renderAccount(account) {
     const windows = Array.isArray(account.windows) ? account.windows : [];
     const credits = account.credits?.unlimited ? "无限" : account.credits?.formattedUsd;
@@ -35,6 +35,7 @@ function createAccounts({ state, renderWakeupStatus, enqueue, formatReset, forma
       <div class="account-head"><span class="account-email" title="${escapeHtml(account.email)}">${escapeHtml(account.email)}</span><span class="badges">${account.current ? '<span class="badge current">当前</span>' : ""}${authStateControl}${switchControl}${removeControl}${renderWakeupStatus(account)}<span class="badge">${escapeHtml(formatPlan(account.planType ?? account.authMode))}</span></span></div>
       <div class="expiry account-meta">${stateMeta}<span title="${escapeHtml(updatedAt)}">最后刷新：${escapeHtml(formatUpdatedAt(account.quotaUpdatedAt, true))}</span></div>
       ${quotaHtml}
+      ${renderCapacity(account)}
       ${account.quotaError ? `<div class="quota-error">刷新异常：${escapeHtml(account.quotaError)}</div>` : ""}
     </article>`;
   }

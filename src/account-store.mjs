@@ -341,7 +341,12 @@ function normalizeQuota(quota) {
   const credits = normalizeCredits(quota.credits);
   if (Array.isArray(quota.windows)) {
     return {
-      windows: quota.windows.filter(Boolean),
+      windows: quota.windows.filter(Boolean).map(window => {
+        // 旧快照把超过一周的窗口也标成了 Weekly。
+        if (window.label !== "Weekly" || !(window.windowDurationMins > 10_080)) return window;
+        const label = formatWindowLabel(window.windowDurationMins);
+        return { ...window, label, compactLabel: label };
+      }),
       ...(credits ? { credits } : {}),
     };
   }
@@ -396,7 +401,7 @@ function cockpitWindow(quota, prefix) {
 
 function formatWindowLabel(minutes, fallback) {
   if (Number.isFinite(minutes) && minutes > 0) {
-    if (minutes >= 10_079) return "Weekly";
+    if (minutes === 10_079 || minutes === 10_080) return "Weekly";
     if (minutes % 1_440 === 0) return `${minutes / 1_440}d`;
     if (minutes % 60 === 0) return `${minutes / 60}h`;
     return `${minutes}m`;

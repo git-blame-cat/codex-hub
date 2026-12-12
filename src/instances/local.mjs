@@ -6,7 +6,7 @@ import { privateDir, dataRoot, officialHome, readJson, writeJson } from "../plat
 
 export const hash = value => createHash("sha256").update(value).digest("hex");
 const windows = process.platform === "win32";
-export const socketRoot = windows ? join(dataRoot, "ipc") : "/private/tmp/cqi1-" + process.getuid();
+export const socketRoot = windows ? join(dataRoot, "ipc") : "/private/tmp/codex-hub-" + process.getuid();
 export const panelSocket = join(socketRoot, "panel.sock");
 
 export async function profileFor(id) {
@@ -45,7 +45,7 @@ export async function freePort() {
 export async function serve(socket, handler) {
   await privateDir(socketRoot);
   // Windows 管道没有文件权限。随机端点和访问令牌只保存在当前用户的私有目录里。
-  const endpoint = windows ? { name: "\\\\.\\pipe\\cqi-" + randomUUID(), token: randomBytes(32).toString("hex") } : null;
+  const endpoint = windows ? { name: "\\\\.\\pipe\\codex-hub-" + randomUUID(), token: randomBytes(32).toString("hex") } : null;
   if (!windows) await unlink(socket).catch(error => { if (error.code !== "ENOENT") throw error; });
   const server = createServer(connection => {
     connection.on("error", () => {});
@@ -75,7 +75,7 @@ export async function serve(socket, handler) {
 export async function query(path, body) {
   if (windows) {
     const endpoint = await readJson(path);
-    if (!/^\\\\\.\\pipe\\cqi-[0-9a-f-]{36}$/.test(endpoint?.name) || !/^[0-9a-f]{64}$/.test(endpoint?.token)) {
+    if (!/^\\\\\.\\pipe\\(?:codex-hub|cqi)-[0-9a-f-]{36}$/.test(endpoint?.name) || !/^[0-9a-f]{64}$/.test(endpoint?.token)) {
       throw new Error("本地控制管道不可用");
     }
     body = { token: endpoint.token, request: body };

@@ -1,4 +1,4 @@
-export const product = "codex-quota-direct";
+export const product = "codex-hub";
 
 export const repository = "git-blame-cat/codex-quota-injector";
 export const releasesUrl = "https://github.com/" + repository + "/releases";

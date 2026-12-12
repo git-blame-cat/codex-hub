@@ -445,7 +445,7 @@ export class AccountManager {
       }
       const updates = {
         quota,
-        quotaUpdatedAt: Math.floor(Date.now() / 1000),
+        quotaUpdatedAt: Date.now() / 1000,
         quotaError: null,
         authStatus: account.authStatus === "temporary" ? "temporary" : "active",
       };

@@ -48,6 +48,8 @@ function createWidgetSession(dependencies) {
       appUpdate: dependencies.appUpdate ?? null,
       accounts: account.accounts.map((item) => ({
         ...item,
+        capacities: dependencies.tokenUsageManager.capacities?.filter(row => row.id === item.id),
+        quotaRate: dependencies.tokenUsageManager.rate,
         wakeup: accounts.wakeup.getViewModel(item.id),
       })),
       windows: account.windows,

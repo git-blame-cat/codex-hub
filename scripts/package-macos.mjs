@@ -9,18 +9,18 @@ const options = parseOptions(process.argv.slice(2));
 const root = resolve(import.meta.dirname, "..");
 const packageJson = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
 const releaseDir = resolve(options.outputDir);
-const appPath = resolve(releaseDir, "Codex Quota Direct.app");
+const appPath = resolve(releaseDir, "Codex Hub.app");
 const contents = resolve(appPath, "Contents");
-const executable = resolve(contents, "MacOS", "Codex Quota Direct");
+const executable = resolve(contents, "MacOS", "Codex Hub");
 const resources = resolve(contents, "Resources");
-const worker = resolve(resources, "Codex Quota Direct Worker");
+const worker = resolve(resources, "Codex Hub Worker");
 const launcherSource = resolve(root, "src", "macos-launcher.swift");
 const launcher = resolve(root, "build", `macos-launcher-${options.architecture}`);
 const swiftArchitecture = options.architecture === "x64" ? "x86_64" : "arm64";
 const inputExecutable = resolve(options.inputExecutable);
 const dmgPath = resolve(
   releaseDir,
-  `Codex-Quota-Direct-${packageJson.version}-macos-${options.architecture}.dmg`,
+  `Codex-Hub-${packageJson.version}-macos-${options.architecture}.dmg`,
 );
 
 assertArchitecture(inputExecutable, swiftArchitecture);
@@ -90,12 +90,12 @@ function infoPlist(version) {
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-  <key>CFBundleExecutable</key><string>Codex Quota Direct</string>
+  <key>CFBundleExecutable</key><string>Codex Hub</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleIdentifier</key><string>com.git-blame-cat.codex-quota-direct</string>
+  <key>CFBundleIdentifier</key><string>com.git-blame-cat.codex-hub</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>Codex Quota Direct</string>
-  <key>CFBundleDisplayName</key><string>Codex Quota Direct</string>
+  <key>CFBundleName</key><string>Codex Hub</string>
+  <key>CFBundleDisplayName</key><string>Codex Hub</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version}</string>

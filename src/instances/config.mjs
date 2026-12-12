@@ -19,7 +19,7 @@ async function readDesktopState(executable, cwd, env, login) {
   proc.stdin.on("error", () => {});
   try {
     await once(proc, "spawn");
-    send({ id: 1, method: "initialize", params: { clientInfo: { name: "codex_quota_direct", version: pkg.version },
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "codex_hub", version: pkg.version },
       capabilities: { experimentalApi: true } } });
     let config;
     for await (const line of lines) {

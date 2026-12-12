@@ -76,6 +76,7 @@ function installQuotaWidget(
     resizeHandler: null,
     documentPointerHandler: null,
     pinned: false,
+    toolsExpanded: false,
     dismissed: false,
     actions: [],
     frozen: false,
@@ -131,11 +132,23 @@ function installQuotaWidget(
     escapeHtml,
   });
 
+  // 按最终显示尺寸绘制，避免把细线随 24px 图标一起缩小。
+  function headerIcon(shapes) {
+    return `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${shapes}</svg>`;
+  }
+
   function renderPanelControls() {
     const busy = state.data.safeRestart?.phase === "restarting";
     const safeRestart = { phase: busy ? "restarting" : "idle", busy, disabled: busy };
     const safeRestartText = busy ? "正在重新打开当前平台" : "仅重启当前平台，任务未完成时取消";
-    return `<div class="panel-controls"><button class="icon-btn safe-restart ${safeRestart.phase}" type="button" title="${safeRestartText}" data-account-tooltip="${safeRestartText}" aria-label="${safeRestartText}" ${safeRestart.busy ? 'aria-busy="true"' : ""} ${safeRestart.disabled ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 11a8 8 0 1 1-2.35-5.65L20 7.7"/><path d="M20 3v4.7h-4.7"/></svg></button><button class="icon-btn close-panel" type="button" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="m5 5 14 14M19 5 5 19"/></svg></button></div>`;
+    return `<div class="panel-controls">
+      <button class="icon-btn safe-restart ${safeRestart.phase}" type="button" title="${safeRestartText}" data-account-tooltip="${safeRestartText}" aria-label="${safeRestartText}" ${safeRestart.busy ? 'aria-busy="true"' : ""} ${safeRestart.disabled ? "disabled" : ""}>
+        ${headerIcon('<path d="M11 6.5a4.5 4.5 0 1 1-1.32-3.18L11 4.6M11 1.7v2.9H8.1"/>')}
+      </button>
+      <button class="icon-btn close-panel" type="button" aria-label="关闭">
+        ${headerIcon('<path d="m3 3 7 7m0-7-7 7"/>')}
+      </button>
+    </div>`;
   }
 
   const { positionPopover, captureDetailPanelBaseSize, resetDetailPanelSize, cancelDetailPanelResize, dismissPanel, bindGeneralEvents, bindPanelEvents, hideAccountTooltip, preservePanelInputs } = features.panel({
@@ -185,7 +198,9 @@ function installQuotaWidget(
     escapeHtml,
   });
 
+  const statistics = features.statistics({ state, enqueue, escapeHtml, formatPlan, dismissPanel });
   const { renderAccount, bindAccountEvents } = features.accounts({
+    renderCapacity: statistics.renderCapacity,
     state,
     renderWakeupStatus,
     enqueue,
@@ -325,7 +340,7 @@ function installQuotaWidget(
         mount.container.insertBefore(state.root, mount.anchor);
       }
       const wrap = state.shadow?.querySelector(".quota-wrap");
-      wrap?.classList.toggle("is-light", isLightTheme());
+      syncPanelTheme(wrap);
       if (layoutChanged) render({ background: true });
       if (wrap) positionPopover(wrap);
       return true;
@@ -340,6 +355,7 @@ function installQuotaWidget(
     style.textContent = styleText;
     const wrap = document.createElement("span");
     wrap.className = "quota-wrap";
+    statistics.bind(wrap);
     shadow.append(style, wrap);
     mount.container.insertBefore(root, mount.anchor);
     state.root = root;
@@ -348,16 +364,27 @@ function installQuotaWidget(
     return true;
   }
 
+  function syncPanelTheme(wrap) {
+    const light = isLightTheme();
+    wrap?.classList.toggle("is-light", light);
+    state.root.dataset.theme = light ? "light" : "dark";
+  }
+
   function detachRoot() {
     if (!state.root) return;
+    statistics.close();
     dismissPanel();
     state.root.remove();
     state.root = null;
     state.shadow = null;
   }
 
-  function checkingUpdate() {
-    return state.actions.some(action => action.type === "app-update-check");
+  function isUpdateAction(action) {
+    return action.type === "app-update-check" || action.type === "app-update-install";
+  }
+
+  function pendingUpdate() {
+    return state.actions.find(isUpdateAction)?.type;
   }
 
   function renderVersionFooter() {
@@ -365,15 +392,18 @@ function installQuotaWidget(
     const current = "v" + escapeHtml(String(state.data.version));
     const balanceHtml = renderPanelBalance();
     const update = state.data.appUpdate;
-    const checking = checkingUpdate();
+    const pending = pendingUpdate();
+    const checking = pending === "app-update-check";
     const available = update?.available && update.version;
-    const label = checking ? "正在检查更新…" : available ? `${current} → v${escapeHtml(update.version)}` : current;
+    const install = available && !update.dev;
+    const installing = update?.installing || pending === "app-update-install";
+    const label = installing ? "正在更新…" : checking ? "正在检查更新…" :
+      available ? `${current} → v${escapeHtml(update.version)}` : current;
+    const action = install ? "点击更新到 v" + escapeHtml(update.version) : "检查更新";
     const actions = update ? `<button type="button" class="app-update-open${available ? "" : " panel-version-text"}"
-        ${checking ? 'disabled aria-busy="true"' : `aria-label="${label}，查询新版本"`}>${label}</button>
-      ${update.dev ? "" : `<label><input class="silent-update" type="checkbox" ${update.enabled ? "checked" : ""}> 自动更新</label>`}
-      ${!checking && available && !update.dev ? '<button class="btn update-install" type="button">安装更新</button>' : ""}
-      ${!checking && update.message ? `<span role="status">${escapeHtml(update.message)}</span>` : ""}
-      ${!checking && available && update.notes ? `<details ${update.openNotes ? "open" : ""} style="flex-basis:100%"><summary>更新说明</summary><div style="white-space:pre-wrap">${escapeHtml(update.notes)}</div></details>` : ""}`
+        ${install ? `data-version="${escapeHtml(update.version)}"` : ""}
+        ${checking || installing ? 'disabled aria-busy="true"' : `title="${action}" aria-label="${label}，${action}"`}>${label}</button>
+      ${!checking && update.message ? `<span role="status">${escapeHtml(update.message)}</span>` : ""}`
       : `<span class="panel-version-text">${current}</span>`;
     return `<div class="panel-version" style="flex-wrap:wrap;gap:6px">${balanceHtml}${actions}</div>`;
   }
@@ -453,7 +483,7 @@ function installQuotaWidget(
     const previousScrollLeft = state.dismissed ? retainedScroll?.left ?? 0 : previousScroller?.scrollLeft ?? retainedScroll?.left ?? 0;
     const wakeupFocus = state.shadow.activeElement?.closest?.(".wakeup-popover")
       ? state.shadow.activeElement.id : null;
-    wrap.classList.toggle("is-light", isLightTheme());
+    syncPanelTheme(wrap);
     wrap.classList.toggle("is-open", state.pinned);
     wrap.classList.toggle("is-dismissed", state.dismissed);
     const accounts = Array.isArray(state.data.accounts) ? state.data.accounts : [];
@@ -474,7 +504,7 @@ function installQuotaWidget(
     }
     // A detail page does not display quota timestamps or live network samples.
     // Compare its actual inputs, not the complete app view or editable DOM.
-    const chromeKey = JSON.stringify([state.data.version, state.data.safeRestart, state.data.appUpdate, checkingUpdate()]);
+    const chromeKey = JSON.stringify([state.data.version, state.data.safeRestart, state.data.appUpdate, pendingUpdate()]);
     const common = JSON.stringify([state.page, state.data.operation, state.data.instances, state.data.notice, state.data.platformId, state.data.canCopyMigration]);
     const pageData = state.page === "wakeup" ? accounts.map(({ id, email, current, authMode, authStatus, wakeup }) =>
         ({ id, email, current, authMode, authStatus, wakeup }))
@@ -500,12 +530,12 @@ function installQuotaWidget(
       }
       if (state.page === "accounts" && common === state.renderedPanelCommon) {
         const list = wrap.querySelector(".account-list");
+        statistics.hideQuotaCapTooltip();
         hideAccountTooltip();
         list.innerHTML = accountListHtml();
         bindAccountEvents(list);
         bindWakeupNavigation(wrap, list);
         bindGeneralEvents(list);
-        wrap.querySelector(".panel-count").textContent = `${accounts.length} 个账号`;
         const migration = wrap.querySelector(".migration-open");
         if (migration) migration.disabled = !state.data.canCopyMigration || state.data.operation?.state === "loading" || !accounts.length;
         state.renderedPanelKey = panelKey;
@@ -565,12 +595,22 @@ function installQuotaWidget(
           ? renderExtraModelsPage()
         : `
         <header class="panel-head accounts-head">
-          <div class="panel-title-wrap">
-            <div class="panel-title">${official ? "账号额度" : "平台管理"}<span class="panel-count" ${official ? "" : "hidden"}>${accounts.length} 个账号</span></div>
-
-            <button class="icon-btn provider-icon-btn extra-models-open" type="button" aria-label="模型管理" title="模型管理"><span aria-hidden="true">M+</span></button>
-
-            <button ${official ? "" : "hidden"} class="icon-btn provider-icon-btn wakeup-open" type="button" aria-label="定时任务" title="定时任务"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><path d="M12 6v6h6"/></svg></button>
+          <div class="panel-title">${official ? "账号额度" : "平台管理"}</div>
+          <div class="header-tools">
+            <button type="button" class="icon-btn tools-toggle" aria-controls="header-actions" aria-expanded="${state.toolsExpanded}" aria-label="更多操作" title="更多操作">
+              ${headerIcon('<g fill="currentColor" stroke="none"><circle cx="2.5" cy="6.5" r="1"/><circle cx="6.5" cy="6.5" r="1"/><circle cx="10.5" cy="6.5" r="1"/></g>')}
+            </button>
+            <div class="header-actions" id="header-actions">
+              <button class="icon-btn extra-models-open" type="button" aria-label="模型管理" title="模型管理">
+                ${headerIcon('<path d="m6.5 1.2 5.3 2.6-5.3 2.6-5.3-2.6zM1.2 6.5l5.3 2.6 5.3-2.6M1.2 9.2l5.3 2.6 5.3-2.6"/>')}
+              </button>
+              <button ${official ? "" : "hidden"} class="icon-btn wakeup-open" type="button" aria-label="定时任务" title="定时任务">
+                ${headerIcon('<circle cx="6.5" cy="6.5" r="5.25"/><path d="M6.5 3.5v3l2 1"/>')}
+              </button>
+              <button type="button" class="icon-btn" data-aq-usage-stats-open="1" title="额度统计与历史" aria-label="额度统计与历史">
+                ${headerIcon('<path d="M2.5 10.5v-5m4 5v-9m4 9v-7"/>')}
+              </button>
+            </div>
           </div>
           ${renderPanelControls()}
         </header>
@@ -594,6 +634,7 @@ function installQuotaWidget(
           ${operation}
           <div class="account-list">${accountListHtml()}</div>
         </div>`;
+    statistics.hideQuotaCapTooltip();
     wrap.innerHTML = `
       <button class="quota-chip" type="button" aria-label="${chipLabel}">${chip}</button>
       <section class="${popoverClass}" popover="manual" aria-label="${wakeupPage ? "账号定时唤醒" : migrationPage ? "账号迁移" : extraModelsPage ? "模型管理" : "Codex 账号与额度"}"><div class="panel-scroll">${popoverContent}${renderVersionFooter()}</div></section>`;
@@ -627,7 +668,7 @@ function installQuotaWidget(
   }
 
   function enqueue(action) {
-    if (action.type === "app-update-check" && checkingUpdate()) return;
+    if (isUpdateAction(action) && (pendingUpdate() || state.data.appUpdate?.installing)) return;
     if (state.frozen || state.actions.length >= 100) {
       state.data.operation = { state: "error", message: "当前操作未受理，请稍后重试" };
       render({ background: true });
@@ -636,9 +677,10 @@ function installQuotaWidget(
     const id = crypto.randomUUID();
     state.actions.push({ ...action, id });
     window.__cqiWake?.("pending");
+    if (action.type === "statistics") return id;
     state.dismissed = false;
     state.pinned = true;
-    if (action.type === "app-update-check") render({ background: true });
+    if (isUpdateAction(action)) render({ background: true });
     return id;
   }
 
@@ -688,6 +730,7 @@ function installQuotaWidget(
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   themeQuery?.addEventListener("change", syncTheme);
   state.resizeHandler = () => {
+    statistics.hideQuotaCapTooltip();
     hideAccountTooltip();
     ensureMounted();
     if (state.conversationTooltipTarget) {
@@ -706,6 +749,7 @@ function installQuotaWidget(
 
   window[GLOBAL_KEY] = {
     version: VERSION,
+    statistics: statistics.receive,
     update(data, revision = null) {
       const json = revision == null ? JSON.stringify(data ?? {}) : `revision:${revision}`;
       if (revision != null && revision === state.dataRevision) return;
@@ -790,7 +834,7 @@ function installQuotaWidget(
     },
     ack(id) {
       if (state.actions[0]?.id !== id) return;
-      if (state.actions.shift().type === "app-update-check") render({ background: true });
+      if (isUpdateAction(state.actions.shift())) render({ background: true });
     },
     freeze(value) {
       if (value && (state.actions.length || state.dirty.size || state.extraPlatformSaveRequest ||
@@ -801,6 +845,7 @@ function installQuotaWidget(
       return true;
     },
     destroy() {
+      statistics.close();
       themeObserver.disconnect();
       themeQuery?.removeEventListener("change", syncTheme);
       hideAccountTooltip();

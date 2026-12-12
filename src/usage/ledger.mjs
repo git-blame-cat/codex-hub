@@ -27,6 +27,8 @@ async function discover(root, depth = 0, paths = []) {
 }
 
 export class Ledger {
+  changedFrom = Infinity;
+
   constructor(profile, pricing, preset) {
     this.profile = profile;
     this.pricing = pricing;
@@ -35,7 +37,10 @@ export class Ledger {
     this.db = new DatabaseSync(join(profile.usage, "ledger-" + CACHE_VERSION + ".sqlite"));
     this.db.exec("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, state TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, path TEXT, value TEXT NOT NULL);" +
-      "CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY, turn_id TEXT, path TEXT);");
+      "CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY, turn_id TEXT, path TEXT," +
+      " at INTEGER, model TEXT, input INTEGER, cached INTEGER, output INTEGER, tokens INTEGER," +
+      " covered INTEGER, amount REAL, minimum REAL);" +
+      "CREATE INDEX IF NOT EXISTS response_time ON responses(at);");
     this.toolStarts = new ToolStarts(profile, this.db);
     this.turns = new Map(this.db.prepare("SELECT id,value FROM turns").all().map(row => [row.id, JSON.parse(row.value)]));
     this.metadata = new Map();
@@ -158,6 +163,7 @@ export class Ledger {
 
   commit(records, state, reset) {
     const db = this.db;
+    let changedFrom = reset ? 0 : Infinity;
     const changes = new Map();
     const removed = new Set();
     db.exec("BEGIN IMMEDIATE");
@@ -167,7 +173,8 @@ export class Ledger {
         db.prepare("DELETE FROM turns WHERE path=?").run(state.path);
         db.prepare("DELETE FROM responses WHERE path=?").run(state.path);
       }
-      const claim = db.prepare("INSERT OR IGNORE INTO responses VALUES (?,?,?)");
+      const claim = db.prepare("INSERT OR IGNORE INTO responses(id,turn_id,path) VALUES (?,?,?)");
+      const detail = db.prepare("UPDATE responses SET at=?,model=?,input=?,cached=?,output=?,tokens=?,covered=?,amount=?,minimum=? WHERE id=?");
       for (const record of records) {
         const p = record.payload;
         if (!p || record.type === "session_meta") continue;
@@ -183,9 +190,10 @@ export class Ledger {
           continue;
         }
         if (previous && !changes.has(id)) changes.set(id, structuredClone(previous));
+        let response;
         if (record.type === "token_usage_record") {
           if (!p.response_id || !p.usage || !p.turn_id) { state.incomplete = true; continue; }
-          const response = hash(String(p.response_id).trim());
+          response = hash(String(p.response_id).trim());
           if (p.usage.total_tokens == null && Number.isSafeInteger(p.usage.input_tokens) &&
               Number.isSafeInteger(p.usage.output_tokens)) p.usage.total_tokens = p.usage.input_tokens + p.usage.output_tokens;
           if (!claim.run(response, id, state.path).changes) {
@@ -203,7 +211,7 @@ export class Ledger {
         state.currentTurnId = id;
         processRolloutRecord(record, state, changes);
         const turn = changes.get(id);
-        if (turn && record.type === "token_usage_record") {
+        if (turn && response) {
           const obs = record.observation;
           const { input_tokens: input, output_tokens: output, cached_input_tokens: cached } = p.usage;
           const valid = value => Number.isSafeInteger(value) && value >= 0;
@@ -217,9 +225,17 @@ export class Ledger {
             turn.coveredInput = (turn.coveredInput ?? 0) + input;
             turn.coveredCache = (turn.coveredCache ?? 0) + cached;
           } else turn.missingCache = true;
-          if (!verifiedInput || !verifiedOutput || (p.usage.cache_write_input_tokens ?? 0) + (cached ?? 0) > input) {
-            turn.unverified = true;
-          }
+          const written = p.usage.cache_write_input_tokens ?? 0;
+          const verified = verifiedInput && verifiedOutput && valid(written) && written + (cached ?? 0) <= input;
+          if (!verified) turn.unverified = true;
+          // 与响应去重、游标同一事务。保存原币金额，查询时再换汇。
+          const model = turn.generationDetails.at(-1)?.model || "";
+          changedFrom = Math.min(changedFrom, timestamp);
+          const cost = verified && covered && this.canPrice(model) ? this.pricing.calculate(model, p.usage) : null;
+          const amount = cost?.available ? cost.total : null;
+          const minimum = cost?.currency === "CNY" ? this.pricing.toViewModel(cost).rangeCny.min : amount;
+          detail.run(timestamp, model, valid(input) ? input : 0, covered ? cached : 0, valid(output) ? output : 0,
+            valid(p.usage.total_tokens) ? p.usage.total_tokens : 0, covered ? input : 0, amount, minimum, response);
         }
       }
       const save = db.prepare("INSERT OR REPLACE INTO turns VALUES (?,?,?)");
@@ -229,6 +245,7 @@ export class Ledger {
       }
       db.prepare("INSERT OR REPLACE INTO files VALUES (?,?)").run(state.path, JSON.stringify(state));
       db.exec("COMMIT");
+      this.changedFrom = Math.min(this.changedFrom, changedFrom);
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     for (const id of removed) this.turns.delete(id);
     for (const [id, turn] of changes) this.turns.set(id, turn);
@@ -236,6 +253,11 @@ export class Ledger {
     if (state.pending?.length) this.pending.set(state.path, state.pending);
     else this.pending.delete(state.path);
     if (state.incomplete) this.warning = "部分用量待核对";
+  }
+
+  canPrice(model) {
+    if (this.profile.id !== "official" && this.preset !== "deepseek") return false;
+    return /^deepseek-/.test(model) === (this.preset === "deepseek");
   }
 
   view(thread) {
@@ -246,8 +268,7 @@ export class Ledger {
       getCachedTurnCost: turn => {
         if (turn.missingCache || turn.unverified) return null;
         // 不按裸模型名称套用其他平台的价格。
-        if (this.profile.id !== "official" && this.preset !== "deepseek") return null;
-        if (turn.segments.some(segment => /^deepseek-/.test(segment.model) !== (this.preset === "deepseek"))) return null;
+        if (turn.segments.some(segment => !this.canPrice(segment.model))) return null;
         return calculateTurnCost(turn, this.pricing);
       },
     });
