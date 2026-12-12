@@ -1,6 +1,6 @@
 {
   "name": "codex-quota-injector",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "private": true,
   "type": "module",
   "description": "Independent quota and usage panel for native Codex on macOS and Windows",

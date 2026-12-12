@@ -28,10 +28,6 @@ await build({
   target: "node22",
   sourcemap: false,
   minify: false,
-  define: {
-    CQI_CHANNEL: JSON.stringify(process.env.CQI_RELEASE_REPO ?? ""),
-    CQI_PUBLIC_KEY: JSON.stringify(process.env.CQI_PUBLIC_KEY ?? ""),
-  },
   legalComments: "none",
 });
 

@@ -17,8 +17,6 @@ concurrency:
 
 env:
   NODE_RUNTIME_VERSION: 22.23.1
-  CQI_RELEASE_REPO: ${{ vars.CQI_RELEASE_REPO }}
-  CQI_PUBLIC_KEY: ${{ vars.CQI_PUBLIC_KEY }}
 
 jobs:
   release-notes:
@@ -177,7 +175,7 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v1.') || (github.ref == 'refs/heads/master' && vars.CQI_RELEASE_REPO != '')
+    if: github.repository == 'git-blame-cat/codex-quota-injector' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v1.'))
     needs:
       - macos
       - windows
@@ -200,18 +198,31 @@ jobs:
         with:
           node-version: 22.23.1
 
-      - name: Sign independent update manifest
+      - name: Create update manifest
         env:
-          CQI_SIGNING_KEY: ${{ secrets.CQI_SIGNING_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/create-update-manifest.mjs
 
-      - name: Publish to the independent release channel
+      - name: Publish GitHub release
         env:
-          GH_TOKEN: ${{ secrets.CQI_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
           tag="v$version"
+          notes="docs/releases/$version.md"
+          title="Codex Quota Direct $version"
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then exit 1; fi
-          gh release create "$tag" release-assets/* --repo "$CQI_RELEASE_REPO" --title "Codex Quota Direct $version" --notes-file "docs/releases/$version.md" --latest
+
+          if draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"; then
+            if [[ "$draft" == false ]]; then
+              # 已发布版本的文件和摘要保持不变，重跑只同步发布说明。
+              gh release edit "$tag" --title "$title" --notes-file "$notes"
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$title" --notes-file "$notes"
+          fi
+          gh release upload "$tag" release-assets/* --clobber
+          gh release edit "$tag" --draft=false --latest --title "$title" --notes-file "$notes"

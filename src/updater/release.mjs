@@ -1,87 +1,112 @@
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, lstat, mkdtemp, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { dataRoot, privateDir, readJson, run, writeJson } from "../platform.mjs";
-import { manifestName, runtimeName, product } from "./artifacts.mjs";
+import { newer, product, releasesUrl, repository, runtimeName, versionPattern } from "./artifacts.mjs";
 import { executableInUse } from "../windows.mjs";
 import { identity } from "../instances/desktop.mjs";
 import { profileFor } from "../instances/local.mjs";
 import pkg from "../../package.json" with { type: "json" };
 
-export const channel = typeof CQI_CHANNEL === "undefined" ? process.env.CQI_DEV_RELEASE_REPO : CQI_CHANNEL;
-const trusted = typeof CQI_PUBLIC_KEY === "undefined" ? process.env.CQI_DEV_PUBLIC_KEY : CQI_PUBLIC_KEY;
+export { newer };
+const api = "https://api.github.com/repos/" + repository + "/releases";
 const windows = process.platform === "win32";
 const worker = windows ? "worker.exe" : "worker";
 const versions = join(dataRoot, windows ? "versions-" + process.arch : "versions");
-const versionPattern = /^1\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/;
 export const pointerPath = join(dataRoot, windows ? "current-" + process.arch + ".json" : "current.json");
 export const current = () => readJson(pointerPath, { version: pkg.version, previous: null });
 export const artifactName = version => runtimeName(process.platform, process.arch, version);
 
-function url(path) {
-  if (!trusted || !/^[\w.-]+\/[\w.-]+$/.test(channel ?? "") ||
-      channel.toLowerCase() === "git-blame-cat/codex-quota-injector") throw new Error("独立更新渠道或签名公钥未配置");
-  return "https://github.com/" + channel + "/releases/" + path;
+function releaseAsset(release, version) {
+  const name = artifactName(version);
+  const asset = release?.assets?.find(item => item.name === name);
+  if (release?.tag_name !== "v" + version || release.draft !== false || release.prerelease !== false ||
+      asset?.state !== "uploaded" || asset.browser_download_url !== `${releasesUrl}/download/v${version}/${name}` ||
+      !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > 512 * 1024 * 1024 ||
+      !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) throw new Error("发布文件信息不完整");
+  return asset;
 }
 
-export function newer(a, b) {
-  if (!versionPattern.test(a) || !versionPattern.test(b)) return false;
-  const x = a.split(".").map(Number), y = b.split(".").map(Number);
-  return x[1] > y[1] || x[1] === y[1] && x[2] > y[2];
-}
-
-export function authenticate(envelope) {
-  const key = createPublicKey(trusted);
-  const bytes = Buffer.from(envelope.payload, "base64");
-  if (key.asymmetricKeyType !== "ed25519" || !verify(null, bytes, key, Buffer.from(envelope.signature, "base64"))) {
-    throw new Error("更新签名无效");
+function checkManifest(manifest, version) {
+  const meta = manifest?.direct;
+  if (!versionPattern.test(version) || manifest?.version !== version || meta?.product !== product ||
+      meta.repository !== repository || meta.launcher !== 1 || meta.storage !== 1 || meta.control !== 1) {
+    throw new Error("更新清单与当前环境不兼容");
   }
-  const m = JSON.parse(bytes.toString("utf8"));
-  const file = m.files?.[process.arch];
-  if (m.product !== product || m.channel !== channel || !versionPattern.test(m.version) ||
-      m.os !== process.platform || m.launcher !== 1 || m.storage !== 1 || m.control !== 1 ||
-      !Number.isSafeInteger(file?.size) || file.size <= 0 || file.size > 512 * 1024 * 1024 ||
-      !/^[a-f0-9]{64}$/.test(file.sha256) || typeof m.notes !== "string") throw new Error("更新清单与当前环境不兼容");
-  return { ...m, file };
+  return releaseAsset(manifest.release, version);
+}
+
+async function readRelease(response) {
+  if (!response.ok) throw new Error("GitHub 更新查询失败，HTTP " + response.status);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > 8 * 1024 * 1024) throw new Error("更新清单过大");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
 export async function fetchRelease() {
-  const response = await fetch(url("latest/download/" + manifestName(process.platform)), { signal: AbortSignal.timeout(15000) });
-  if (!response.ok) throw new Error("更新渠道暂不可用");
-  let raw = "";
-  for await (const chunk of response.body) {
-    raw += Buffer.from(chunk).toString("ascii");
-    if (raw.length > 512 * 1024) throw new Error("更新清单过大");
+  const signal = AbortSignal.timeout(15000);
+  let response = await fetch(releasesUrl + "/latest/download/update.json", { signal });
+  if (response.status === 404) {
+    await response.body?.cancel();
+    const latest = await readRelease(await fetch(api + "/latest", { signal, redirect: "error" }));
+    if (/^v0\.\d+\.\d+$/.test(latest.tag_name)) return null;
+    if (!/^v1\.\d+\.\d+$/.test(latest.tag_name)) throw new Error("发布版本不兼容");
+    response = await fetch(releasesUrl + "/download/" + latest.tag_name + "/update.json", { signal });
   }
-  const envelope = JSON.parse(raw);
-  return { manifest: authenticate(envelope), envelope };
+  const { schemaVersion, version, direct, releases } = await readRelease(response);
+  if (schemaVersion !== 1 || typeof version !== "string" || !Array.isArray(releases) || releases[0]?.tag_name !== "v" + version) {
+    throw new Error("更新清单格式无效");
+  }
+  // 原仓库在首次发布 1.x 前仍提供 0.x 清单，不将旧版当作可用更新。
+  if (/^0\.\d+\.\d+$/.test(version)) return null;
+  const manifest = { version, direct, release: releases[0] };
+  checkManifest(manifest, version);
+  const notes = releases.filter(item => {
+    const candidate = item.tag_name?.slice(1);
+    return !item.draft && !item.prerelease && newer(candidate, pkg.version) && !newer(candidate, version);
+  }).map(item => item.body).join("\n\n");
+  return { manifest, notes };
 }
 
-export async function executable(version) {
+export async function executable(version, expectedDigest) {
   if (!versionPattern.test(version)) throw new Error("版本无效");
   await privateDir(versions);
   const dir = await privateDir(join(versions, version));
-  const manifest = authenticate(await readJson(join(dir, "signed.json")));
+  const asset = checkManifest(await readJson(join(dir, "release.json")), version);
+  if (expectedDigest && asset.digest !== expectedDigest) throw new Error("本地更新包与发布记录不符");
   const path = join(dir, worker);
   const info = await lstat(path);
-  if (!info.isFile() || (!windows && info.uid !== process.getuid()) || info.size !== manifest.file.size ||
-      manifest.version !== version) throw new Error("安装目录无效");
+  if (!info.isFile() || (!windows && info.uid !== process.getuid()) || info.size !== asset.size) {
+    throw new Error("安装目录无效");
+  }
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
-  if (hash.digest("hex") !== manifest.file.sha256) throw new Error("更新包摘要不符");
+  if ("sha256:" + hash.digest("hex") !== asset.digest) throw new Error("更新包摘要不符");
   if (!windows) await run("/usr/bin/codesign", ["--verify", "--strict", path]);
   return path;
 }
 
-export async function prepare({ manifest, envelope }, signal) {
+export async function prepare({ manifest }, signal) {
+  const { version } = manifest;
+  const file = checkManifest(manifest, version);
+  // 以原仓库对应标签下的发布文件为准，不执行清单单方面指定的下载。
+  const github = await readRelease(await fetch(api + "/tags/v" + version, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), redirect: "error",
+  }));
+  const published = releaseAsset(github, version);
+  if (published.digest !== file.digest || published.size !== file.size) throw new Error("发布文件与清单不一致");
   await privateDir(versions);
   const dir = await mkdtemp(join(versions, ".download-"));
-  const version = manifest.version;
   try {
     const target = join(versions, version);
-    if (await lstat(target).catch(() => null)) return await executable(version);
-    const response = await fetch(url("download/v" + version + "/" + artifactName(version)), {
+    if (await lstat(target).catch(() => null)) return await executable(version, file.digest);
+    const response = await fetch(published.browser_download_url, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
     });
     if (!response.ok) throw new Error("下载失败");
@@ -92,24 +117,24 @@ export async function prepare({ manifest, envelope }, signal) {
     try {
       for await (const chunk of response.body) {
         size += chunk.length;
-        if (size > manifest.file.size) throw new Error("更新文件过大");
+        if (size > file.size) throw new Error("更新文件过大");
         hash.update(chunk);
         await output.writeFile(chunk);
       }
       await output.sync();
     } finally { await output.close(); }
-    if (size !== manifest.file.size || hash.digest("hex") !== manifest.file.sha256) throw new Error("包内容不匹配");
+    if (size !== file.size || "sha256:" + hash.digest("hex") !== file.digest) throw new Error("包内容不匹配");
     if (!windows) {
       await chmod(path, 0o500);
       await run("/usr/bin/codesign", ["--verify", "--strict", path]);
     }
-    await writeJson(join(dir, "signed.json"), envelope);
+    await writeJson(join(dir, "release.json"), manifest);
     await rename(dir, target);
-    return await executable(version);
+    return await executable(version, file.digest);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-// 无法证实引用已释放时宁可保留。仅删除签名格式正确且目录内容完全受管理的旧程序。
+// 无法证实引用已释放时宁可保留。仅删除清单校验通过且目录内容完全受管理的旧程序。
 export async function collectVersions() {
   const state = await current();
   const keep = new Set([state.version, state.previous, pkg.version]);
@@ -123,7 +148,7 @@ export async function collectVersions() {
   for (const value of await readdir(versions)) {
     if (!versionPattern.test(value) || keep.has(value)) continue;
     const dir = join(versions, value);
-    if ((await readdir(dir)).sort().join() !== "signed.json," + worker) continue;
+    if ((await readdir(dir)).sort().join() !== "release.json," + worker) continue;
     await executable(value);
     const owners = windows ? await executableInUse(join(dir, worker)) : await run("/usr/sbin/lsof", ["-t", join(dir, worker)])
       .then(() => true, error => error.code !== 1 || !!error.stderr);

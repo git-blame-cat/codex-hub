@@ -1,26 +1,55 @@
-import { manifestName, runtimeName, product } from "../src/updater/artifacts.mjs";
-import { createHash, createPrivateKey, sign, verify } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { newer, product, releasesUrl, repository, runtimeName, versionPattern } from "../src/updater/artifacts.mjs";
 import pkg from "../package.json" with { type: "json" };
 
-const channel = process.env.CQI_RELEASE_REPO;
-if (!/^[\w.-]+\/[\w.-]+$/.test(channel ?? "") ||
-    channel.toLowerCase() === process.env.GITHUB_REPOSITORY?.toLowerCase() ||
-    channel.toLowerCase() === "git-blame-cat/codex-quota-injector") throw new Error("必须提供独立的发布仓库");
-const key = createPrivateKey(process.env.CQI_SIGNING_KEY);
-if (key.asymmetricKeyType !== "ed25519") throw new Error("需要 Ed25519 发布密钥");
-const notes = await readFile("docs/releases/" + pkg.version + ".md", "utf8");
-for (const os of ["darwin", "win32"]) {
-  const files = {};
-  for (const arch of ["arm64", "x64"]) {
-    const bytes = await readFile("release-assets/" + runtimeName(os, arch, pkg.version));
-    files[arch] = { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
-  }
-  const payload = Buffer.from(JSON.stringify({ product, os,
-    version: pkg.version, launcher: 1, storage: 1, control: 1, channel, notes, files }));
-  const signature = sign(null, payload, key);
-  if (!verify(null, payload, process.env.CQI_PUBLIC_KEY, signature)) throw new Error("发布密钥和客户端公钥不匹配");
-  await writeFile("release-assets/" + manifestName(os), JSON.stringify({
-    payload: payload.toString("base64"), signature: signature.toString("base64"),
-  }));
+const { version } = pkg;
+if (!versionPattern.test(version) || process.env.GITHUB_REPOSITORY !== repository) {
+  throw new Error("请在原仓库发布有效的 1.x 版本");
 }
+const tag = "v" + version;
+const body = await readFile("docs/releases/" + version + ".md", "utf8");
+const assets = [];
+for (const arch of ["arm64", "x64"]) {
+  const installers = [
+    `Codex-Quota-Direct-${version}-macos-${arch}.dmg`,
+    `Codex-Quota-Direct-${version}-windows-${arch}-Setup.exe`,
+  ];
+  for (const name of [...installers, runtimeName("darwin", arch, version), runtimeName("win32", arch, version)]) {
+    const path = join("release-assets", name);
+    const info = await stat(path);
+    if (!info.isFile() || !info.size || info.size > 512 * 1024 * 1024) throw new Error("发布文件异常：" + name);
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    const digest = hash.digest("hex");
+    assets.push({
+      id: Number.parseInt(digest.slice(0, 13), 16) || 1, name, state: "uploaded", size: info.size,
+      digest: "sha256:" + digest, browser_download_url: `${releasesUrl}/download/${tag}/${name}`,
+    });
+  }
+}
+
+// 沿用 update.json 的发布列表，保留跨版本更新说明。旧版安装器无法接管 Direct 安装包。
+const releases = [{ tag_name: tag, draft: false, prerelease: false, body, assets }];
+for (let page = 1; ; page++) {
+  const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=100&page=${page}`, {
+    headers: { Authorization: "Bearer " + process.env.GITHUB_TOKEN, "User-Agent": product },
+    redirect: "error", signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error("无法读取发布历史，HTTP " + response.status);
+  const items = await response.json();
+  for (const item of items) {
+    if (item.draft || item.prerelease || !item.tag_name.startsWith("v") || !newer(version, item.tag_name.slice(1))) continue;
+    releases.push({ tag_name: item.tag_name, draft: false, prerelease: false, body: item.body ?? "", assets: [] });
+  }
+  if (items.length < 100) break;
+}
+
+releases.sort((a, b) => newer(a.tag_name.slice(1), b.tag_name.slice(1)) ? -1 :
+  newer(b.tag_name.slice(1), a.tag_name.slice(1)) ? 1 : 0);
+const direct = { product, repository, launcher: 1, storage: 1, control: 1 };
+const manifest = JSON.stringify({ schemaVersion: 1, version, direct, releases });
+if (Buffer.byteLength(manifest) > 8 * 1024 * 1024) throw new Error("更新清单过大");
+await writeFile("release-assets/update.json", manifest);

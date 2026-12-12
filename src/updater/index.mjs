@@ -15,8 +15,8 @@ export class Updater {
     const saved = await readJson(this.file).catch(() => ({ enabled: false, message: "设置不可读，更新已暂停" }));
     if (saved) Object.assign(this.view, { enabled: isSea() && saved.enabled === true,
       message: saved.message, failed: saved.failed, notes: saved.notes, checked: saved.checked });
-    // 旧版把检查成功的提示存进了设置，版本入口已直接展示结果。
-    if (/^(已是当前版本$|可更新至 )/.test(this.view.message)) this.view.message = "";
+    // 不跨启动显示上次的查询结果，尤其是从旧的独立渠道留下的错误。
+    if (/^(已是当前版本$|可更新至 |更新清单不可用或签名无效)/.test(this.view.message)) this.view.message = "";
   }
 
   start() {
@@ -66,7 +66,8 @@ export class Updater {
     try {
       this.release = await fetchRelease();
       if (this.closed) return;
-      const { version, notes } = this.release.manifest;
+      const version = this.release?.manifest.version ?? null;
+      const notes = this.release?.notes ?? "";
       const available = newer(version, pkg.version);
       Object.assign(this.view, { version, notes, checked: Date.now(), available, openNotes: manual && available });
       await this.publish("");
@@ -75,7 +76,8 @@ export class Updater {
       if (this.closed) return;
       this.release = null;
       Object.assign(this.view, { available: false, version: null, notes: null, openNotes: false });
-      await this.publish("更新清单不可用或签名无效，已保留当前版");
+      this.view.message = "暂时无法从 GitHub 检查更新，请稍后重试";
+      this.panel.changed();
     }
   }
 
