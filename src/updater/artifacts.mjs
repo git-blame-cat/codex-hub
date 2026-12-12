@@ -1,6 +1,6 @@
 export const product = "codex-hub";
 
-export const repository = "git-blame-cat/codex-quota-injector";
+export const repository = "git-blame-cat/codex-hub";
 export const releasesUrl = "https://github.com/" + repository + "/releases";
 export const versionPattern = /^1\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/;
 

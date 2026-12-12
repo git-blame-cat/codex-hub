@@ -1,6 +1,6 @@
 # 1.x 版本与发布规则
 
-**Codex Hub 继续使用[原仓库发布页](https://github.com/git-blame-cat/codex-quota-injector/releases)。** 从 0.x 或 Codex Quota Direct 首次升级请手动安装 Hub。旧客户端按原产品标识和文件名校验更新，无法直接安装 Hub。首次启动由[数据迁移模块](../src/migrate-direct.mjs)接管 1.x 面板并迁移用户数据。新旧运行包和版本指针分开，后续交接与回退仅在 Hub 内进行。
+**Codex Hub 的[发布页](https://github.com/git-blame-cat/codex-hub/releases)随仓库更名迁至 `git-blame-cat/codex-hub`。** 从 0.x、Codex Quota Direct 或使用旧仓库地址的 Hub 升级时，请手动安装一次。旧客户端会校验产品标识、仓库名和下载地址。首次启动由[数据迁移模块](../src/migrate-direct.mjs)接管 Direct 的 1.x 面板并迁移用户数据。新旧运行包和版本指针分开，后续交接与回退仅在 Hub 内进行。
 
 ## 版本归属
 
@@ -16,11 +16,11 @@
 
 Windows 构建在同一 Windows x64 环境中使用相同版本的 Node 生成无快照和无代码缓存的 SEA 载荷，分别封装 x64 和 ARM64 主程序。参见 [Node.js 跨架构打包说明](https://nodejs.org/api/single-executable-applications.html)。[打包脚本](../scripts/package-windows.mjs)按 PE 架构生成运行文件和 [NSIS 当前用户安装包](../installer/windows-installer.nsi)。首次分发选择 `Codex-Hub-<版本>-windows-<架构>-Setup.exe`。安装包不携带 WSL 组件，不关闭桌面。当前没有 Windows Authenticode 发布者签名，首次启动可能收到系统提示。
 
-推送到原仓库的 `master` 或 `v1.*` 标签会触发打包和发布。工作流使用内置的 `GITHUB_TOKEN` 和发布任务的 `contents: write` 权限。安装包、运行组件及 `update.json` 上传到草稿后一起公开。已发布版本重跑时只同步发布说明，修改程序须提高版本号。
+推送到 `git-blame-cat/codex-hub` 的 `master` 或 `v1.*` 标签会触发打包和发布。工作流使用内置的 `GITHUB_TOKEN` 和发布任务的 `contents: write` 权限。安装包、运行组件及 `update.json` 上传到草稿后一起公开。已发布版本重跑时只同步发布说明，修改程序须提高版本号。
 
-[清单脚本](../scripts/create-update-manifest.mjs)沿用 `schemaVersion: 1`、`version` 和 `releases`，在 `hub` 中声明产品 `codex-hub`、仓库和兼容版本。开发版和正式版都读取原仓库的 `releases/latest/download/update.json`。仅有旧产品的历史版本时视为没有可用更新。开发版只查询版本，不安装。
+[清单脚本](../scripts/create-update-manifest.mjs)沿用 `schemaVersion: 1`、`version` 和 `releases`，在 `hub` 中声明产品 `codex-hub`、仓库和兼容版本。开发版和正式版都从本仓库的 `releases/latest/download/update.json` 读取更新信息。仅有旧产品的历史版本时视为没有可用更新。开发版只查询版本，不安装。
 
-信任来源为原仓库的 GitHub Releases。无需独立仓库、跨仓库令牌或项目签名密钥。SHA-256 用于核对发布文件完整性，不提供独立的发布者签名。
+信任来源为本仓库的 GitHub Releases。无需独立仓库、跨仓库令牌或项目签名密钥。SHA-256 用于核对发布文件完整性，不提供独立的发布者签名。
 
 ## 更新、交接和回退
 

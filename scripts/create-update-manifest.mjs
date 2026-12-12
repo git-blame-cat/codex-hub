@@ -7,7 +7,7 @@ import pkg from "../package.json" with { type: "json" };
 
 const { version } = pkg;
 if (!versionPattern.test(version) || process.env.GITHUB_REPOSITORY !== repository) {
-  throw new Error("请在原仓库发布有效的 1.x 版本");
+  throw new Error(`请在 ${repository} 发布有效的 1.x 版本`);
 }
 const tag = "v" + version;
 const body = await readFile("docs/releases/" + version + ".md", "utf8");

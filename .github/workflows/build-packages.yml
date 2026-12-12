@@ -175,7 +175,7 @@ jobs:
 
   release:
     name: Publish release
-    if: github.repository == 'git-blame-cat/codex-quota-injector' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v1.'))
+    if: github.repository == 'git-blame-cat/codex-hub' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v1.'))
     needs:
       - macos
       - windows
