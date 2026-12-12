@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, resolve } from "node:path";
-import { analyzeStateLifecycle } from "../src/model-router/state-lifecycle-analysis.mjs";
+import { analyzeStateLifecycle } from "./state-lifecycle-analysis.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).map(argument => {
   const match = /^--(path|thread|model|output)=(.+)$/.exec(argument);

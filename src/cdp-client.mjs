@@ -80,6 +80,7 @@ export class CdpClient {
   async evaluate(expression) {
     const response = await this.request("Runtime.evaluate", {
       expression,
+      ...(this.context ? { uniqueContextId: this.context } : {}),
       awaitPromise: true,
       returnByValue: true,
     });
@@ -111,7 +112,10 @@ export class CdpClient {
     } catch {
       return;
     }
-    if (!("id" in message)) return;
+    if (!("id" in message)) {
+      if (message.method) this.onEvent?.(message.method, message.params ?? {});
+      return;
+    }
     const pending = this.pending.get(message.id);
     if (!pending) return;
     this.pending.delete(message.id);
@@ -132,48 +136,19 @@ export class CdpClient {
   }
 }
 
-const CODEX_DEBUG_HOSTS = ["127.0.0.1", "[::1]"];
+const CODEX_DEBUG_HOSTS = ["127.0.0.1"];
 
-export async function isCodexDebugPortReady(port, { timeoutMs = 2_000 } = {}) {
-  try {
-    await fetchCodexJson(port, "/json/version", { timeoutMs });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function findCodexTarget(port) {
+export async function pages(port) {
   const targets = await fetchCodexJson(port, "/json/list");
-  const pages = targets.filter(
-    (target) =>
-      target.type === "page" &&
-      typeof target.url === "string" &&
-      target.webSocketDebuggerUrl,
-  );
-  if (pages.length === 0) return null;
-
-  const appPages = pages.filter((target) => target.url.startsWith("app://"));
-  if (appPages.length > 0) {
-    return (
-      appPages.find((target) => target.url === "app://-/index.html") ??
-      appPages.find((target) => {
-        try {
-          return !new URL(target.url).searchParams.has("initialRoute");
-        } catch {
-          return false;
-        }
-      }) ??
-      appPages[0]
-    );
-  }
-
-  return (
-    pages.find((target) => target.url.includes("chatgpt.com") || target.url.includes("openai.com")) ??
-    pages.find((target) => !target.url.startsWith("chrome-extension://") && target.url !== "about:blank") ??
-    pages[0] ??
-    null
-  );
+  return targets.filter(target => {
+    try {
+      const url = new URL(target.webSocketDebuggerUrl);
+      const page = new URL(target.url);
+      return target.type === "page" && page.protocol === "app:" && page.host === "-" &&
+        page.pathname === "/index.html" && url.protocol === "ws:" && url.hostname === "127.0.0.1" &&
+        url.port === String(port) && url.pathname === "/devtools/page/" + target.id;
+    } catch { return false; }
+  });
 }
 
 async function fetchCodexJson(port, path, { timeoutMs = 3_000 } = {}) {
@@ -181,6 +156,7 @@ async function fetchCodexJson(port, path, { timeoutMs = 3_000 } = {}) {
   try {
     return await Promise.any(CODEX_DEBUG_HOSTS.map(async (host, index) => {
       const response = await fetch(`http://${host}:${port}${path}`, {
+        redirect: "error",
         signal: AbortSignal.any([
           controllers[index].signal,
           AbortSignal.timeout(timeoutMs),

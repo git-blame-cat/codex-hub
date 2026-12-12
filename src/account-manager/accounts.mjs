@@ -12,14 +12,23 @@ function toPublicAccount(account, current) {
     windows: account.quota?.windows ?? [],
     credits: account.quota?.credits ?? null,
     quotaUpdatedAt: account.quotaUpdatedAt,
-    quotaError: account.quotaError,
+    quotaError: account.renewalPending ? "上次续期结果未知，请核对后重新授权" : account.quotaError,
     authStatus: account.authStatus,
     transferredAt: account.transferredAt,
     temporaryExpiresAt: account.temporaryExpiresAt,
-    canTransfer: canExportAccount(account, "handoff"),
-    canTemporaryTransfer: canExportAccount(account, "temporary"),
+    canTransfer: canExportAccount(account, "handoff", current),
+    canTemporaryTransfer: canExportAccount(account, "temporary", current),
+    currentAccessExpiresAt: current && account.authMode === "oauth" ? jwtExpiration(account.tokens.accessToken) : null,
     current,
   };
+}
+
+// 临时账号只能在原有有效期内使用，不能参与续期。
+function hasUsableCredentials(account) {
+  if (!account || account.renewalPending) return false;
+  if (account.authStatus === "active") return true;
+  return account.authStatus === "temporary" && account.authMode === "oauth" &&
+    Math.min(account.temporaryExpiresAt, jwtExpiration(account.tokens.accessToken)) > Date.now() / 1000;
 }
 
 async function upsertOAuthTokens(store, tokens, existingAccount = null, { authStatus = null, temporaryExpiresAt = null } = {}) {
@@ -34,10 +43,15 @@ async function upsertOAuthTokens(store, tokens, existingAccount = null, { authSt
     // auth.json can explicitly select a workspace different from the JWT default.
     const accountId = tokens.accountId ?? auth.chatgpt_account_id ?? null;
     const organizationId = auth.chatgpt_organization_id ?? auth.organization_id ?? null;
-    const existing = existingAccount ?? store.list().find((account) =>
-      (accountId && account.accountId === accountId) ||
-      (!accountId && account.email.toLowerCase() === String(email).toLowerCase()),
-    );
+    const matches = store.list().filter(account => account.authMode === "oauth" &&
+      (account.tokens.accessToken === tokens.accessToken ||
+        (tokens.refreshToken && account.tokens.refreshToken === tokens.refreshToken) ||
+        (accountId && account.accountId === accountId &&
+          (!organizationId || !account.organizationId || organizationId === account.organizationId))));
+    if (matches.length > 1 || (existingAccount && matches.length && existingAccount.id !== matches[0].id)) {
+      throw new Error("同一凭据或工作区对应多个账号，已暂停覆盖");
+    }
+    const existing = existingAccount ?? matches[0];
     if (authStatus === "temporary" && existing?.authStatus === "active" &&
       existing.authMode === "oauth" && existing.tokens.refreshToken) {
       return existing;
@@ -67,6 +81,7 @@ async function upsertOAuthTokens(store, tokens, existingAccount = null, { authSt
         ? temporaryExpiresAt ?? jwtExpiration(tokens.accessToken)
         : null,
       quotaError: isAuthenticationError(existing?.quotaError) ? null : existing?.quotaError,
+      renewalPending: false,
       tokenGeneration: (existing?.tokenGeneration ?? 0) + 1,
     });
   }
@@ -87,4 +102,4 @@ async function upsertApiKey(store, apiKey, accountName = "API Key") {
     });
   }
 
-export { toPublicAccount, upsertOAuthTokens, upsertApiKey };
+export { hasUsableCredentials, toPublicAccount, upsertOAuthTokens, upsertApiKey };

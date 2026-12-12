@@ -59,13 +59,13 @@ function createAccounts({ state, renderWakeupStatus, enqueue, formatReset, forma
   }
 
   function bindAccountEvents(wrap) {
-wrap.querySelectorAll(".switch-account").forEach((button) => button.addEventListener("click", () => enqueue({ type: "switch-account", accountId: button.dataset.accountId })));
+wrap.querySelectorAll(".switch-account").forEach((button) => button.addEventListener("click", () => { if (window.confirm("切换账号需要重新打开官方窗口，存在活动回合时将取消。继续？")) enqueue({ type: "switch-account", accountId: button.dataset.accountId }); }));
 wrap.querySelectorAll(".restore-transferred").forEach((button) => button.addEventListener("click", () => {
       const email = button.dataset.accountEmail || "该账号";
       const apiKey = button.dataset.authMode === "apiKey";
       const warning = apiKey
         ? `确认恢复 ${email} 在本机的使用？\n\n恢复后，本机与新设备可能同时使用同一 API Key 并分别产生费用。请确认新设备已经停止使用。`
-        : `确认恢复 ${email} 在本机的使用？\n\n仅在迁移文件尚未导入，或新设备已经停止使用时恢复。恢复会刷新本机保留的 refresh token，可能使新设备登录失效；如果 Token 已被新设备轮换，本机将需要重新 OAuth。`;
+        : `确认恢复 ${email} 在本机的使用？\n\n仅在迁移数据尚未导入，或新设备已经停止使用时恢复。恢复会刷新本机保留的 refresh token，可能使新设备登录失效；如果 Token 已被新设备轮换，本机将需要重新 OAuth。`;
       if (!window.confirm(warning)) return;
       button.disabled = true;
       enqueue({ type: "restore-transferred", accountId: button.dataset.accountId });

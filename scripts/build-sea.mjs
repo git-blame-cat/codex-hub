@@ -20,14 +20,18 @@ await mkdir(workDir, { recursive: true });
 await mkdir(dirname(output), { recursive: true });
 
 await build({
-  entryPoints: [resolve(root, "src", "launcher.mjs")],
+  entryPoints: [resolve(root, "src", "main.mjs")],
   outfile: bundle,
   bundle: true,
   platform: "node",
   format: "cjs",
   target: "node22",
   sourcemap: false,
-  minify: true,
+  minify: false,
+  define: {
+    CQI_CHANNEL: JSON.stringify(process.env.CQI_RELEASE_REPO ?? ""),
+    CQI_PUBLIC_KEY: JSON.stringify(process.env.CQI_PUBLIC_KEY ?? ""),
+  },
   legalComments: "none",
 });
 
@@ -39,7 +43,9 @@ await writeFile(configPath, JSON.stringify({
   useCodeCache: false,
 }, null, 2));
 
-execFileSync(nodeBinary, ["--experimental-sea-config", configPath], {
+// Windows 构建机用与目标相同版本的宿主 Node 生成无快照、无代码缓存的通用载荷。
+const generator = process.platform === "win32" ? process.execPath : nodeBinary;
+execFileSync(generator, ["--experimental-sea-config", configPath], {
   cwd: root,
   stdio: "inherit",
 });

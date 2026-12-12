@@ -1,6 +1,6 @@
 import { projectToolExecutions } from "../tool-executions.mjs";
 import { TOKEN_FIELDS, toCamelCase, positiveNumber, positiveInteger, nonEmptyString } from "./contract.mjs";
-import { emptyTurn, turnBelongsToThread, mergeUsageSegment, calculateTurnCost } from "./turns.mjs";
+import { emptyTurn, turnBelongsToThread, mergeUsageSegment } from "./turns.mjs";
 import { normalizeNetworkLatency, calculateOutputSpeed } from "./generation.mjs";
 
 function buildDisplayTurns(turns, summaryGroups) {
@@ -25,6 +25,7 @@ function publicGenerationDetails(details, ledger) {
     const {
       requestId: _requestId,
       responseId: _responseId,
+      timing: _timing,
       ...publicDetail
     } = detail;
     const executions = projectToolExecutions(ledger, detail.responseId);
@@ -48,6 +49,10 @@ function lightweightPublicTurn(turn) {
     status: turn.status,
     inputTokens: positiveNumber(turn.inputTokens),
     cachedInputTokens: positiveNumber(turn.cachedInputTokens),
+    coveredInput: turn.coveredInput,
+    coveredCache: turn.coveredCache,
+    missingCache: turn.missingCache,
+    unverified: turn.unverified,
     cacheWriteInputTokens: positiveNumber(turn.cacheWriteInputTokens),
     outputTokens: positiveNumber(turn.outputTokens),
     reasoningOutputTokens: positiveNumber(turn.reasoningOutputTokens),
@@ -56,7 +61,9 @@ function lightweightPublicTurn(turn) {
     modelContextWindow: positiveNumber(turn.modelContextWindow),
     model: turn.model,
     firstTokenLatencyMs: positiveNumber(turn.firstTokenLatencyMs) || null,
+    durationMs: positiveNumber(turn.durationMs) || null,
     outputSpeed: positiveNumber(turn.outputSpeed) || null,
+    outputIncludesTools: turn.outputIncludesTools,
     networkLatencySupported: Boolean(turn.networkLatencySupported),
     networkConnectionId: turn.networkConnectionId,
     networkLatency: normalizeNetworkLatency(turn.networkLatency),
@@ -110,12 +117,16 @@ function summarizeSubagentTurns(turns, { includeDetails = true } = {}) {
     }
     for (const segment of turn.segments) mergeUsageSegment(summary.segments, segment);
     summary.costRevision += positiveInteger(turn.costRevision);
+    summary.missingCache ||= !!turn.missingCache;
+    summary.unverified ||= !!turn.unverified;
+    summary.coveredInput = (summary.coveredInput ?? 0) + (turn.coveredInput ?? 0);
+    summary.coveredCache = (summary.coveredCache ?? 0) + (turn.coveredCache ?? 0);
     summary.modelContextWindow = Math.max(
       summary.modelContextWindow,
       positiveNumber(turn.modelContextWindow),
     );
   }
-  summary.cumulativeTotalTokens = summary.totalTokens;
+  summary.cumulativeTotalTokens = ordered.at(-1).cumulativeTotalTokens;
   const models = [...new Set(ordered.map((turn) => nonEmptyString(turn.model)).filter(Boolean))];
   summary.model = models.length === 1 ? models[0] : models.length > 1 ? "multiple" : "";
   summary.modelSource = "subagent";
@@ -147,6 +158,7 @@ function summarizeSubagentTurns(turns, { includeDetails = true } = {}) {
     0,
   );
   summary.outputSpeed = calculateOutputSpeed(summary);
+  summary.outputIncludesTools = ordered.some(turn => turn.outputIncludesTools);
   summary.networkLatencySupported = ordered.some((turn) => turn.networkLatencySupported);
   const latestNetworkLatency = ordered
     .map((turn) => normalizeNetworkLatency(turn.networkLatency))
@@ -167,35 +179,13 @@ function cumulativeCostFields({ totalCny, minimumCny, pendingTurns }) {
   };
 }
 
-function buildUsageViewModel({ historicalSegmentsByThread, historicalCostCache, turns, pricingManager, rolloutMetadataByThread, maxViewTurns, viewThreadId = null, initializing, error, getCachedTurnCost }) {
+function buildUsageViewModel({ turns, pricingManager, rolloutMetadataByThread, maxViewTurns, viewThreadId = null, initializing, error, getCachedTurnCost }) {
     const cumulativeCosts = new Map();
-    for (const [threadId, history] of historicalSegmentsByThread) {
-      const revision = positiveInteger(history.costRevision);
-      const cached = historicalCostCache.get(threadId);
-      const historyCost = cached?.revision === revision
-        ? cached.cost
-        : history.segments.length > 0
-          ? calculateTurnCost({ segments: history.segments }, pricingManager)
-          : null;
-      historicalCostCache.set(threadId, { revision, cost: historyCost });
-      const viewCost = pricingManager.toViewModel(historyCost);
-      const historyPendingTurns = positiveInteger(history.pendingTurns) +
-        (history.segments.length > 0 && !historyCost?.available ? 1 : 0);
-      cumulativeCosts.set(threadId, {
-        totalCny: historyCost?.available ? positiveNumber(viewCost.totalCny) : 0,
-        minimumCny: historyCost?.available
-          ? positiveNumber(viewCost.rangeCny?.min ?? viewCost.totalCny) : 0,
-        pendingTurns: historyPendingTurns,
-      });
-    }
     const summaryGroups = new Map();
     const orderedTurns = buildDisplayTurns([...turns.values()], summaryGroups)
-      // `activeThreadId` identifies the rollout file currently being tailed;
-      // it is not a single-session view of the app. Multiple threads can be
-      // running at the same time, so every live turn, including a turn still
-      // waiting for its first usage event, must remain
-      // available to the widget regardless of which thread was started last.
-      .filter((turn) => turn.totalTokens > 0 ||
+      // 有的旧记录只有耗时或速度。缺少用量不能抹掉这些实测值。
+      .filter((turn) => turn.totalTokens > 0 || turn.firstTokenLatencyMs > 0 ||
+        turn.outputSpeed > 0 || turn.durationMs > 0 ||
         (["event", "subagent"].includes(turn.source) && turn.updatedAt > 0))
       .sort((left, right) => left.updatedAt - right.updatedAt);
     // Cost totals still traverse the complete working set, but heavyweight
@@ -208,7 +198,8 @@ function buildUsageViewModel({ historicalSegmentsByThread, historicalCostCache, 
     const visibleTurns = new Set(detailedTurns);
     if (viewThreadId) {
       for (const turn of orderedTurns) {
-        if (turnBelongsToThread(turn, viewThreadId)) visibleTurns.add(turn);
+        const selected = Array.isArray(viewThreadId) ? viewThreadId : [viewThreadId];
+        if (selected.some(id => turnBelongsToThread(turn, id))) visibleTurns.add(turn);
       }
     }
     const mappedTurns = [];
@@ -216,17 +207,21 @@ function buildUsageViewModel({ historicalSegmentsByThread, historicalCostCache, 
       const hasUsage = turn.totalTokens > 0;
       const rawCost = hasUsage ? getCachedTurnCost(turn) : null;
       const cost = pricingManager.toViewModel(rawCost);
-      const taskCost = cumulativeCosts.get(turn.taskKey) ?? {
-        totalCny: 0,
-        minimumCny: 0,
-        pendingTurns: 0,
-      };
-      if (hasUsage && cost.available) {
-        taskCost.totalCny += positiveNumber(cost.totalCny);
-        taskCost.minimumCny += positiveNumber(cost.rangeCny?.min ?? cost.totalCny);
+      if (rolloutMetadataByThread.get(turn.threadId)?.showCumulative) {
+        const taskCost = cumulativeCosts.get(turn.taskKey) ?? {
+          totalCny: 0,
+          minimumCny: 0,
+          pendingTurns: 0,
+        };
+        if (hasUsage && cost.available) {
+          taskCost.totalCny += positiveNumber(cost.totalCny);
+          taskCost.minimumCny += positiveNumber(cost.rangeCny?.min ?? cost.totalCny);
+        } else if (hasUsage || turn.completed) {
+          taskCost.pendingTurns += 1;
+        }
+        cumulativeCosts.set(turn.taskKey, taskCost);
+        Object.assign(cost, cumulativeCostFields(taskCost));
       }
-      else if ((hasUsage && !cost.available) || turn.completed) taskCost.pendingTurns += 1;
-      cumulativeCosts.set(turn.taskKey, taskCost);
       if (!visibleTurns.has(turn)) continue;
       const includeDetails = detailedTurns.has(turn) && !turn.detailsCompacted;
       const visibleTurn = turn.isSubagentSummary
@@ -236,24 +231,16 @@ function buildUsageViewModel({ historicalSegmentsByThread, historicalCostCache, 
       if (includeDetails) {
         const {
           taskKey: _taskKey,
+          pendingOutput: _pendingOutput,
           source: _source,
           modelSource: _modelSource,
           segments: _segments,
           rolloutPath: _rolloutPath,
-          rolloutUsageFallback: _rolloutUsageFallback,
-          rolloutParserVersion: _rolloutParserVersion,
-          rolloutTokenCountTotalTokens: _rolloutTokenCountTotalTokens,
-          responseCumulativeTotalTokens: _responseCumulativeTotalTokens,
-          usageResponseIds: _usageResponseIds,
-          generationMetricsVersion: _generationMetricsVersion,
-          generationMetricsEnabled: _generationMetricsEnabled,
+          toolExecutionLedger: _toolExecutionLedger,
           firstTokenLatencyTotalMs: _firstTokenLatencyTotalMs,
           firstTokenLatencySamples: _firstTokenLatencySamples,
           outputGenerationDurationMs: _outputGenerationDurationMs,
           outputGenerationTokens: _outputGenerationTokens,
-          pendingGenerationSamples: _pendingGenerationSamples,
-          pendingGenerationUsages: _pendingGenerationUsages,
-          pendingToolTimings: _pendingToolTimings,
           detailsCompacted: _detailsCompacted,
           costRevision: _costRevision,
           ...detailedPublicTurn
@@ -263,19 +250,13 @@ function buildUsageViewModel({ historicalSegmentsByThread, historicalCostCache, 
           detailsAvailable: true,
           generationDetails: publicGenerationDetails(
             detailedPublicTurn.generationDetails,
-            detailedPublicTurn.toolExecutionLedger,
+            visibleTurn.toolExecutionLedger,
           ),
         };
       } else {
         publicTurn = lightweightPublicTurn(visibleTurn);
       }
-      mappedTurns.push({
-        ...publicTurn,
-        cost: {
-          ...cost,
-          ...cumulativeCostFields(taskCost),
-        },
-      });
+      mappedTurns.push({ ...publicTurn, cost });
     }
     const subagentRootByThread = new Map();
     for (const metadata of rolloutMetadataByThread.values()) {
@@ -303,6 +284,7 @@ function buildUsageViewModel({ historicalSegmentsByThread, historicalCostCache, 
       subagentCumulativeByRoot.set(rootThreadId, rootCost);
     }
     for (const turn of mappedTurns) {
+      if (turn.cost.cumulativeAvailable == null) continue;
       let cumulativeCost = null;
       if (turn.isSubagentSummary) {
         cumulativeCost = cumulativeCosts.get(turn.threadId) ?? null;

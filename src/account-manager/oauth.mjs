@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { CLIENT_ID, TOKEN_ENDPOINT } from "./contract.mjs";
 import { createOAuthCancelledError } from "./tokens.mjs";
@@ -85,11 +86,11 @@ function openExternal(url) {
     spawn("/usr/bin/open", [url], { detached: true, stdio: "ignore" }).unref();
     return;
   }
-  const command = process.platform === "win32" ? "rundll32.exe" : "xdg-open";
+  const command = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "rundll32.exe") : "xdg-open";
   const args = process.platform === "win32"
     ? ["url.dll,FileProtocolHandler", url]
     : [url];
-  spawn(command, args, { detached: true, stdio: "ignore" }).unref();
+  spawn(command, args, { detached: true, windowsHide: true, stdio: "ignore" }).unref();
 }
 
 function base64Url(buffer) {

@@ -10,14 +10,12 @@ export function readVisibleHostTask() {
     return { hostId, threadId: key.slice(hostId.length + 1) };
   }).filter(Boolean);
   const unique = [...new Map(tasks.map(task => [`${task.hostId}:${task.threadId}`, task])).values()];
-  if (unique.length !== 1) return null;
+  if (unique.length > 1) return null;
   const selected = unique[0];
-  if (!selected.threadId.startsWith("client-new-thread:")) return selected;
+  if (selected && !selected.threadId.startsWith("client-new-thread:")) return selected;
 
-  // Newer desktop builds can retain the provisional sidebar key after the
-  // conversation has a real thread ID. The active thread composer carries
-  // that ID. Inactive conversations remain mounted, so inspect visibility on
-  // the composer root (the ID portal itself may be empty and display:none).
+  // 侧栏收起或仍持有临时 ID 时，只认当前可见的对话输入区。
+  if (!selected && rows.length) return null;
   const composers = [...document.querySelectorAll(
     '[data-codex-composer-root][data-composer-placement="thread"]',
   )].filter(composer => composer.checkVisibility({ checkVisibilityCSS: true }));
@@ -27,5 +25,5 @@ export function readVisibleHostTask() {
   if (threadIds.length !== 1) return null;
   const threadId = threadIds[0];
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId ?? "")) return null;
-  return { hostId: selected.hostId, threadId };
+  return { hostId: selected?.hostId, threadId };
 }

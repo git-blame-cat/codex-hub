@@ -1,53 +1,35 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import process from "node:process";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import pkg from "../package.json" with { type: "json" };
+import { runtimeName } from "../src/updater/artifacts.mjs";
 
-import { assertValidWslRelayExecutable } from "../src/relay-artifact.mjs";
-import { assertValidWindowsRelayExecutable } from "../src/windows-artifact.mjs";
-import { windowsInstallerArguments } from "./windows-installer-command.mjs";
-
-const options = parseOptions(process.argv.slice(2));
+const { values } = parseArgs({ options: {
+  architecture: { type: "string" },
+  "input-executable": { type: "string" },
+  "node-license": { type: "string" },
+  "output-dir": { type: "string" },
+} });
+const arch = values.architecture;
+const name = runtimeName("win32", arch, pkg.version);
+const input = resolve(values["input-executable"]);
+const dir = resolve(values["output-dir"]);
 const root = resolve(import.meta.dirname, "..");
-const packageJson = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
-const wslRelayExecutable = resolve(options.wslRelayExecutable);
-const windowsRelayExecutable = resolve(options.windowsRelayExecutable);
-await assertValidWslRelayExecutable(wslRelayExecutable);
-await assertValidWindowsRelayExecutable(windowsRelayExecutable);
-const outputDir = resolve(options.outputDir);
-const output = resolve(
-  outputDir,
-  `Codex-Quota-Injector-${packageJson.version}-windows-x64-Setup.exe`,
-);
-await mkdir(outputDir, { recursive: true });
-
-execFileSync(options.makensis, windowsInstallerArguments({
-  version: packageJson.version,
-  inputExecutable: resolve(options.inputExecutable),
-  windowsRelayExecutable,
-  wslRelayExecutable,
-  appIcon: resolve(root, "assets", "AppIcon.ico"),
-  nodeLicense: resolve(options.nodeLicense),
-  outputExecutable: output,
-  scriptPath: resolve(root, "installer", "windows-installer.nsi"),
-}), { stdio: "inherit" });
-
-console.log(output);
-
-function parseOptions(args) {
-  const values = { makensis: "makensis.exe" };
-  for (let index = 0; index < args.length; index += 1) {
-    const key = args[index];
-    if (key === "--input-executable") values.inputExecutable = args[++index];
-    if (key === "--windows-relay-executable") values.windowsRelayExecutable = args[++index];
-    if (key === "--wsl-relay-executable") values.wslRelayExecutable = args[++index];
-    if (key === "--node-license") values.nodeLicense = args[++index];
-    if (key === "--output-dir") values.outputDir = args[++index];
-    if (key === "--makensis") values.makensis = args[++index];
-  }
-  if (!values.inputExecutable || !values.windowsRelayExecutable || !values.wslRelayExecutable ||
-    !values.nodeLicense || !values.outputDir) {
-    throw new Error("Windows 打包参数不完整");
-  }
-  return values;
+const bytes = await readFile(input);
+const pe = bytes.readUInt32LE(0x3c);
+if (bytes.toString("ascii", 0, 2) !== "MZ" || bytes.toString("ascii", pe, pe + 4) !== "PE\0\0" ||
+    bytes.readUInt16LE(pe + 4) !== (arch === "arm64" ? 0xaa64 : 0x8664)) {
+  throw new Error("Windows 主程序与安装包架构不匹配");
 }
+
+await mkdir(dir, { recursive: true });
+const runtime = join(dir, name);
+await copyFile(input, runtime);
+const installer = join(dir, "Codex-Quota-Direct-" + pkg.version + "-windows-" + arch + "-Setup.exe");
+const makensis = process.env.MAKENSIS || join(process.env["ProgramFiles(x86)"] || process.env.ProgramFiles, "NSIS", "makensis.exe");
+execFileSync(makensis, [
+  "/DVERSION=" + pkg.version, "/DARCH=" + arch, "/DAPP_ICON=" + join(root, "assets", "AppIcon.ico"),
+  "/DINPUT_EXE=" + runtime, "/DNODE_LICENSE=" + resolve(values["node-license"]), "/DOUTPUT_EXE=" + installer,
+  join(root, "installer", "windows-installer.nsi"),
+], { stdio: "inherit" });

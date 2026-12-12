@@ -1,4 +1,6 @@
-# 模型请求全量记录
+# 0.x 历史模型请求记录
+
+1.x 已移除以下采集路径。仅保留历史文件的离线分析能力。
 
 自应用 0.1.292、Relay 协议 90 起，全量日志默认关闭。只有启动环境显式设置 `CODEX_QUOTA_FULL_REQUEST_DIAGNOSTICS=1`，并且 Router 配置了 `usageEventPath`，才会向同目录的 `model-request-diagnostics.jsonl` 追加记录。没有设置开关或没有数据路径时均不创建该文件。它是独立的诊断文件，不改变 Token 计账、费用或右上角轻量状态的内容。
 

@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { fetchDeepSeekBalance } from "./deepseek-balance.mjs";
 import modelTemplate from "./deepseek-model.json" with { type: "json" };
@@ -15,12 +15,10 @@ import {
   MODEL_CAPABILITY_PROBE_VERSION,
   probeModelCompatibility,
 } from "./model-capability-probe.mjs";
-import { defaultAccountDataDir } from "./platform.mjs";
+import { defaultAccountDataDir, legacyRunning, readLegacyFile, writeJson } from "./platform.mjs";
 
-const STORE_VERSION = 16;
+const STORE_VERSION = 17;
 const SETTINGS_FILE = "extra-model-settings.json";
-const RUNTIME_CATALOG_FILE = "runtime-model-catalog-extra.json";
-const RUNTIME_SETTINGS_FILE = "runtime-extra-model-settings.json";
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEEPSEEK_PRESET_ID = "d33f5ee0-0000-4000-8000-000000000001";
 const DEEPSEEK_PRESET_NAME = "DeepSeek";
@@ -45,13 +43,9 @@ export class ExtraModelManager {
   } = {}) {
     this.dataDir = dataDir;
     this.settingsPath = join(dataDir, SETTINGS_FILE);
-    this.runtimeCatalogPath = join(dataDir, RUNTIME_CATALOG_FILE);
-    this.runtimeSettingsPath = join(dataDir, RUNTIME_SETTINGS_FILE);
     this.settings = { generation: 0, platforms: [] };
     this.message = null;
     this.messageState = null;
-    this.pendingRestart = false;
-    this.catalogConflicts = [];
     this.modelDiscovery = null;
     this.modelDiscoveryRevision = 0;
     this.operation = null;
@@ -72,30 +66,65 @@ export class ExtraModelManager {
 
   async initialize() {
     try {
-      this.settings = normalizeSettings(await readJson(this.settingsPath));
+      const saved = JSON.parse(await readFile(this.settingsPath, "utf8"));
+      if (!saved) throw new Error("模型设置为空");
+      this.settings = normalizeSettings(saved);
     } catch (error) {
       this.settings = normalizeSettings(null);
-      this.setError(`模型管理配置读取失败，已按未配置处理：${error.message}`);
+      if (error.code !== "ENOENT") {
+        this.readOnly = true;
+        this.setError("模型管理配置不可读或版本不兼容，已禁止覆盖");
+      } else if (this.dataDir === defaultAccountDataDir()) {
+        await this.#importLegacyPlatforms();
+      }
     }
     return this.getViewModel();
   }
 
+  // 面板持锁时才初始化。只在本版文件不存在时导入，避免恢复已删除的平台和已清空的 Key。
+  async #importLegacyPlatforms() {
+    let raw;
+    try {
+      raw = await readLegacyFile(SETTINGS_FILE);
+    } catch (error) {
+      if (error.code !== "ENOENT") this.setError("旧版平台配置不可读，未导入。请检查文件权限后重新接入面板");
+      return;
+    }
+    try {
+      const old = JSON.parse(raw);
+      if (old?.version !== 16 || !Array.isArray(old.platforms)) {
+        this.setError("仅支持导入 0.x 的第 16 版平台配置，已保留旧文件");
+        return;
+      }
+      // 复用正常加载时的地址、模型和检测指纹校验。兼容进程还会核对磁盘上的平台版本。
+      const next = normalizeSettings({ ...old, version: STORE_VERSION });
+      for (const platform of next.platforms) platform.revision = 1;
+      if (await legacyRunning()) {
+        this.setError("旧版仍在运行，退出旧版后请重新接入面板");
+        return;
+      }
+      await this.#persist(next);
+      this.settings = next;
+    } catch {
+      // JSON 解析错误可能包含配置原文，不能直接展示。
+      this.setError("旧版平台配置校验或保存失败，未导入。旧文件已保留");
+    }
+  }
+
   getViewModel() {
     return {
-      supported: process.platform === "darwin" || process.platform === "win32",
+      supported: ["darwin", "win32"].includes(process.platform),
       settingsPath: this.settingsPath,
       platforms: this.settings.platforms.map((platform) => ({
         ...platform,
         models: platform.models.map(model => ({ ...cloneModel(model),
           lastDetection: this.settings.detectionReports?.find(report =>
-            report.platformId === platform.id &&
+            report.platformId === platform.id && report.probeVersion === MODEL_CAPABILITY_PROBE_VERSION &&
             report.targetFingerprint === compatibilityTargetFingerprint(platform, model)) ?? null,
         })),
       })),
       message: this.message,
       messageState: this.messageState,
-      pendingRestart: this.pendingRestart,
-      catalogConflicts: this.catalogConflicts.map((item) => ({ ...item })),
       modelDiscovery: this.modelDiscovery
         ? {
             ...this.modelDiscovery,
@@ -120,12 +149,21 @@ export class ExtraModelManager {
     return () => this.changeListeners.delete(listener);
   }
 
-  async refreshPresetModels(input) {
+  async refreshPresetModels(input, requestId) {
     const platform = normalizeDeepSeekPreset({ ...input, enabled: false });
     if (!platform.apiKey) throw new Error("读取 DeepSeek 模型前必须填写 API Key");
-    const refreshed = await this.#refreshDeepSeekModels(platform);
+    const saved = this.settings.platforms.find(p => p.id === platform.id);
+    if (saved?.revision !== input.revision) throw new Error("该平台已变更，请重新载入后再读取模型");
+    this.discoveryController?.abort();
+    const controller = this.discoveryController = new AbortController();
+    const refreshed = await this.#refreshDeepSeekModels(platform, controller.signal);
+    if (controller.signal.aborted || this.settings.platforms.find(p => p.id === platform.id)?.revision !== saved.revision) {
+      this.#setOperation(null);
+      return this.getViewModel();
+    }
     this.modelDiscoveryRevision += 1;
     this.modelDiscovery = {
+      requestId,
       revision: this.modelDiscoveryRevision,
       platformId: DEEPSEEK_PRESET_ID,
       models: refreshed.models,
@@ -141,41 +179,42 @@ export class ExtraModelManager {
     return this.#withSettingsWrite(() => this.#savePlatform(input, options));
   }
 
-  async #savePlatform(input, { reservedModelIds = [], requestId = null } = {}) {
-    const platform = normalizePlatformInput(input);
+  async #savePlatform(input, { requestId = null } = {}) {
+    const existing = this.settings.platforms.find(item => item.id === input?.id);
+    const clearing = existing?.apiKey && typeof input.apiKey === "string" && !input.apiKey.trim();
+    const platform = normalizePlatformInput(clearing ? { ...input, enabled: false } : input);
     const currentIndex = platform.id
       ? this.settings.platforms.findIndex((item) => item.id === platform.id)
       : -1;
     if (platform.id && currentIndex < 0) throw new Error("要修改的平台已不存在，请刷新后重试");
-    let normalized = {
-      ...platform,
+    const previous = this.settings.platforms[currentIndex];
+    if (previous && input.revision !== previous.revision) throw new Error("该平台已由其他窗口更新，请保留草稿并重新加载");
+    if (previous && previous.baseUrl !== platform.baseUrl && new URL(previous.baseUrl).origin !== new URL(platform.baseUrl).origin) {
+      throw new Error("更换供应商地址请新建平台，以免沿用原会话");
+    }
+    const normalized = {
+      ...platform, revision: (previous?.revision ?? 0) + 1,
       id: platform.id || randomUUID(),
     };
-    const reserved = new Set(reservedModelIds);
-    for (const model of normalized.models) {
-      if (normalized.enabled && model.selected !== false && reserved.has(model.id)) {
-        throw new Error(`模型 ID 与现有模型冲突：${model.id}`);
-      }
-    }
     const candidatePlatforms = this.settings.platforms.map((item) => clonePlatform(item));
     if (currentIndex >= 0) candidatePlatforms[currentIndex] = normalized;
     else candidatePlatforms.push(normalized);
-    assertUniqueModelIds(candidatePlatforms);
+
     normalized.models = normalized.models.map(model => {
       if (model.compatibility.status === "verified" &&
         !isCurrentDetection(model.compatibility, compatibilityTargetFingerprint(normalized, model))) {
         return { ...model, compatibility: normalizeCompatibility({ ...model.compatibility,
-          status: "manual", checkedAt: null, probeVersion: 0, targetFingerprint: null,
+          status: "pending", checkedAt: null, probeVersion: 0, targetFingerprint: null, capabilities: null, supportsImage: false,
           codexConformance: "inconclusive" }) };
       }
       return model;
     });
+    if (previous && (!normalized.enabled || !normalized.apiKey)) await this.onDisable?.(previous.id);
     await this.#replaceSettings(candidatePlatforms, currentIndex < 0 ? normalized : null);
     this.platformSave = { requestId, platformId: normalized.id };
-    this.pendingRestart = true;
     this.message = normalized.enabled
-      ? `${normalized.name} 配置已保存，等待重启 Codex 后生效；保存不会执行检测`
-      : `${normalized.name} 已保存为停用状态，等待重启 Codex 后生效`;
+      ? `${normalized.name} 配置已保存，下次打开该平台生效，保存不会执行检测`
+      : `${normalized.name} 已保存为停用状态`;
     this.messageState = "success";
     this.#setOperation(null);
     return this.getViewModel();
@@ -189,17 +228,18 @@ export class ExtraModelManager {
     if (!platform.apiKey) throw new Error("检测前必须填写 API Key");
     const targetFingerprint = compatibilityTargetFingerprint(platform, model);
     const key = JSON.stringify([platform.id, modelId]);
+    if (this.modelDetections.get(key)?.status === "loading") throw new Error("该模型正在检测");
+    const startRevision = this.settings.platforms.find(p => p.id === platform.id)?.revision;
+    if (platform.id && (startRevision == null || input.revision !== startRevision)) {
+      throw new Error("该平台已变更，请重新载入后再检测");
+    }
+    const controller = new AbortController();
+    this.probes ??= new Map();
+    this.probes.set(key, controller);
     const detection = { requestId, platformId: platform.id, modelId, status: "loading", operation: null };
     this.modelDetections.set(key, detection);
     let stage = "starting";
     let requestCount = 0;
-    const logDiagnostic = event => {
-      try {
-        console.log("[model-probe]", { ...event, requestId, platformId: platform.id, modelId,
-          probeVersion: MODEL_CAPABILITY_PROBE_VERSION });
-      } catch { /* A log sink failure must not interrupt detection or saving. */ }
-    };
-    logDiagnostic({ event: "detection-start", startedAt: this.now() });
     const progress = detail => {
       if (this.modelDetections.get(key) !== detection) return;
       stage = detail?.stage ?? stage;
@@ -213,10 +253,12 @@ export class ExtraModelManager {
     let result;
     try {
       const detected = await this.probeModel({ baseUrl: platform.baseUrl, apiKey: platform.apiKey,
-        modelId, fetchImpl: this.fetchImpl, now: this.now, onProgress: progress,
+        modelId, fetchImpl: (url, init = {}) => this.fetchImpl(url, {
+          ...init, redirect: "error", signal: AbortSignal.any([controller.signal, init.signal].filter(Boolean)),
+        }), now: this.now, onProgress: progress,
         onDiagnostic: event => {
           if (event.event === "request-start") requestCount += 1;
-          logDiagnostic(event);
+
         } });
       const reasoningEfforts = normalizeDetectedReasoningEfforts(detected.reasoningEfforts);
       result = { status: "passed", message: "检测完成，结果已填入；点击保存后应用",
@@ -226,6 +268,13 @@ export class ExtraModelManager {
     } catch (error) {
       result = { status: "failed", message: redactSecret(error.message, platform.apiKey) };
     }
+    if (this.probes.get(key) === controller) this.probes.delete(key);
+    if (this.modelDetections.get(key) !== detection) return this.getViewModel();
+    if (controller.signal.aborted || this.settings.platforms.find(p => p.id === platform.id)?.revision !== startRevision) {
+      this.modelDetections.delete(key);
+      this.#notifyChange();
+      return this.getViewModel();
+    }
     const compatibility = result.model?.compatibility;
     const report = { platformId: platform.id, modelId, targetFingerprint, requestId,
       probeVersion: MODEL_CAPABILITY_PROBE_VERSION, requestCount,
@@ -233,10 +282,15 @@ export class ExtraModelManager {
       warnings: compatibility?.warnings ?? [],
       image: compatibility ? { status: compatibility.imageStatus, supportsImage: compatibility.supportsImage,
         protocol: compatibility.routes?.imageInput ?? compatibility.protocol, detail: compatibility.imageDetail } : null };
-    logDiagnostic({ event: "detection-end", ...report });
+
     try {
       await this.#withSettingsWrite(async () => {
         if (this.modelDetections.get(key) !== detection) return;
+        if (this.settings.platforms.find(p => p.id === platform.id)?.revision !== startRevision) {
+          this.modelDetections.delete(key);
+          this.#notifyChange();
+          return;
+        }
         if (!report.platformId) {
           const matches = this.settings.platforms.filter(item => item.models.some(candidate =>
             candidate.id === modelId && compatibilityTargetFingerprint(item, candidate) === targetFingerprint));
@@ -251,7 +305,7 @@ export class ExtraModelManager {
       });
     } catch (error) {
       result = { status: "failed", message: `检测结果保存失败：${redactSecret(error.message, platform.apiKey)}` };
-      logDiagnostic({ event: "report-save-failed", error: result.message });
+
     }
     if (this.modelDetections.get(key) === detection) {
       this.modelDetections.set(key, { ...report, ...result, requestId, operation: null });
@@ -284,8 +338,8 @@ export class ExtraModelManager {
       if (generation !== this.deepSeekBalanceRequestGeneration || error?.name === "AbortError") {
         return this.getViewModel();
       }
-      this.deepSeekBalanceError = error.message;
-      throw error;
+      this.deepSeekBalanceError = redactSecret(error.message, platform.apiKey);
+      throw new Error(this.deepSeekBalanceError);
     } finally {
       if (generation === this.deepSeekBalanceRequestGeneration) {
         this.deepSeekBalanceRefreshing = false;
@@ -296,82 +350,22 @@ export class ExtraModelManager {
     return this.getViewModel();
   }
 
-  removePlatform(id) {
-    return this.#withSettingsWrite(() => this.#removePlatform(id));
+  removePlatform(id, revision) {
+    return this.#withSettingsWrite(() => this.#removePlatform(id, revision));
   }
 
-  async #removePlatform(id) {
+  async #removePlatform(id, revision) {
     const platformId = String(id ?? "").trim();
     const removed = this.settings.platforms.find((item) => item.id === platformId);
     if (!removed) throw new Error("要删除的平台已不存在，请刷新后重试");
     if (removed.preset === "deepseek") throw new Error("DeepSeek 预设不能删除，可以将其停用并清空 Key");
-    await this.#replaceSettings(
-      this.settings.platforms.filter((item) => item.id !== platformId),
-    );
-    this.pendingRestart = true;
-    this.message = `${removed.name} 及其 API Key 已从本地文件删除，等待重启 Codex 后生效`;
+    if (removed.revision !== revision) throw new Error("平台已更新，请重新加载");
+    await this.onDisable?.(removed.id);
+    await this.#replaceSettings(this.settings.platforms.filter((item) => item.id !== platformId));
+    for (const [key, report] of this.modelDetections) if (report.platformId === platformId) this.modelDetections.delete(key);
+    this.message = `${removed.name} 及其 API Key 已从本地文件删除`;
     this.messageState = "success";
-    return this.getViewModel();
-  }
-
-  async writeRuntimeCatalog(baseCatalog) {
-    if (!baseCatalog || !Array.isArray(baseCatalog.models)) {
-      throw new Error("未找到 Codex 模型目录，无法生成自定义模型列表");
-    }
-    const baseModelIds = new Set(baseCatalog.models.map((model) => model?.slug).filter(Boolean));
-    let nextPriority = baseCatalog.models.reduce(
-      (maximum, model) => Number.isFinite(Number(model?.priority))
-        ? Math.max(maximum, Number(model.priority))
-        : maximum,
-      0,
-    ) + 1;
-    const customModels = [];
-    const catalogConflicts = [];
-    const runtimePlatforms = [];
-    for (const platform of this.settings.platforms) {
-      const runtimeModels = [];
-      for (const model of platform.models) {
-        if (platform.enabled && model.selected !== false && baseModelIds.has(model.id)) {
-          catalogConflicts.push({ modelId: model.id, platformName: platform.name });
-          continue;
-        }
-        runtimeModels.push(cloneModel(model));
-        if (platform.enabled && platform.apiKey && model.selected !== false) {
-          customModels.push(createCatalogModel(platform, model, nextPriority));
-          nextPriority += 1;
-          baseModelIds.add(model.id);
-        }
-      }
-      runtimePlatforms.push({ ...clonePlatform(platform), models: runtimeModels });
-    }
-    this.catalogConflicts = catalogConflicts;
-    const catalog = { ...baseCatalog, models: [...baseCatalog.models, ...customModels] };
-    await writeJsonAtomic(this.runtimeCatalogPath, catalog);
-    await writeJsonAtomic(this.runtimeSettingsPath, {
-      version: STORE_VERSION,
-      generation: this.settings.generation,
-      platforms: runtimePlatforms,
-    });
-    return {
-      path: this.runtimeCatalogPath,
-      settingsPath: this.runtimeSettingsPath,
-      catalog,
-      catalogConflicts,
-      generation: createHash("sha256")
-        .update(JSON.stringify(catalog))
-        .update(String(this.settings.generation))
-        .digest("hex"),
-    };
-  }
-
-  markRestarted() {
-    if (!this.pendingRestart) return this.getViewModel();
-    this.pendingRestart = false;
-    this.message = this.settings.platforms.some((platform) => platform.enabled)
-      ? "Codex 已重启；自定义模型已加入模型列表"
-      : "Codex 已重启；模型管理中当前没有启用的平台";
-    this.messageState = "success";
-    this.#notifyChange();
+    this.#setOperation(null);
     return this.getViewModel();
   }
 
@@ -381,14 +375,25 @@ export class ExtraModelManager {
     this.#setOperation(null);
   }
 
+  cancelPlatform(id) {
+    for (const [key, controller] of this.probes ?? []) if (JSON.parse(key)[0] === id) controller.abort();
+    if (id === DEEPSEEK_PRESET_ID) {
+      this.discoveryController?.abort();
+      this.#clearDeepSeekBalance();
+    }
+  }
+
   close() {
     this.deepSeekBalanceRequestGeneration += 1;
     this.deepSeekBalanceController?.abort();
     this.deepSeekBalanceController = null;
+    for (const controller of this.probes?.values() ?? []) controller.abort();
+    this.discoveryController?.abort();
     this.changeListeners.clear();
   }
 
   #withSettingsWrite(action) {
+    if (this.readOnly) throw new Error("配置损坏，禁止覆盖");
     const task = this.settingsWrite.then(action);
     this.settingsWrite = task.catch(() => {});
     return task;
@@ -405,7 +410,8 @@ export class ExtraModelManager {
       ...previous,
       generation: previous.generation + 1,
       platforms,
-      detectionReports: (previous.detectionReports ?? []).map(report =>
+      detectionReports: (previous.detectionReports ?? []).filter(report =>
+        !report.platformId || platforms.some(p => p.id === report.platformId)).map(report =>
         assignedPlatform && !report.platformId && assignedPlatform.models.some(model =>
           compatibilityTargetFingerprint(assignedPlatform, model) === report.targetFingerprint)
           ? { ...report, platformId: assignedPlatform.id } : report),
@@ -417,7 +423,7 @@ export class ExtraModelManager {
     if (previousKey !== nextKey) this.#clearDeepSeekBalance();
   }
 
-  async #refreshDeepSeekModels(platform) {
+  async #refreshDeepSeekModels(platform, signal) {
     this.#setOperation({
       state: "loading",
       phase: "models",
@@ -428,9 +434,9 @@ export class ExtraModelManager {
     let response;
     try {
       response = await this.fetchImpl(url, {
-        method: "GET",
+        method: "GET", redirect: "error",
         headers: { Authorization: `Bearer ${platform.apiKey}` },
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
       });
     } catch (error) {
       throw new Error(`DeepSeek 模型列表读取失败：${redactSecret(error.message, platform.apiKey)}`);
@@ -482,7 +488,7 @@ export class ExtraModelManager {
   }
 
   async #persist(settings = this.settings) {
-    await writeJsonAtomic(this.settingsPath, {
+    await writeJson(this.settingsPath, {
       version: STORE_VERSION,
       generation: settings.generation,
       platforms: settings.platforms,
@@ -492,6 +498,7 @@ export class ExtraModelManager {
 }
 
 function normalizeSettings(value) {
+  if (value && (value.version !== STORE_VERSION || !Array.isArray(value.platforms))) throw new Error("模型设置版本不兼容");
   const savedPlatforms = Array.isArray(value?.platforms)
     ? value.platforms.map((platform) => normalizePlatformInput(platform, { requireId: true }))
     : [];
@@ -500,7 +507,18 @@ function normalizeSettings(value) {
     normalizeDeepSeekPreset(savedPreset),
     ...savedPlatforms.filter((platform) => platform !== savedPreset),
   ];
-  assertUniqueModelIds(platforms);
+  if (new Set(platforms.map(p => p.id.replaceAll("-", "").toLowerCase())).size !== platforms.length) {
+    throw new Error("供应商标识重复");
+  }
+  for (const platform of platforms) {
+    platform.revision = value?.platforms?.find(item => item.id === platform.id)?.revision ?? 0;
+    for (const model of platform.models) {
+      if (model.compatibility.status === "verified" &&
+          !isCurrentDetection(model.compatibility, compatibilityTargetFingerprint(platform, model))) {
+        model.compatibility = normalizeCompatibility({ status: "pending" });
+      }
+    }
+  }
   return {
     generation: Number.isInteger(value?.generation) && value.generation >= 0
       ? value.generation
@@ -529,7 +547,8 @@ function normalizePlatformInput(value, { requireId = false } = {}) {
     : [];
   if (enabled && !apiKey) throw new Error("启用平台前必须填写 API Key");
   if (models.length === 0) throw new Error("每个平台至少需要添加一个模型");
-  assertUniqueModelIds([{ name, enabled: true, models }]);
+  if (enabled && !models.some(model => model.selected)) throw new Error("启用平台前至少选择一个模型");
+  if (new Set(models.map(m => m.id)).size !== models.length) throw new Error("同一平台不能重复添加模型 ID");
   return { id, name, baseUrl, apiKey, enabled, models };
 }
 
@@ -550,7 +569,6 @@ function normalizeDeepSeekPreset(value = null) {
   if (enabled && !models.some((model) => model.selected !== false)) {
     throw new Error("启用 DeepSeek 前至少选择一个模型");
   }
-  assertUniqueModelIds([{ name: DEEPSEEK_PRESET_NAME, enabled: true, models }]);
   return {
     id: DEEPSEEK_PRESET_ID,
     preset: "deepseek",
@@ -648,6 +666,7 @@ function normalizeBaseUrl(value) {
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error("API Base URL 仅支持 http 或 https");
   }
+  if (url.username || url.password) throw new Error("地址不能包含凭据");
   if (url.search || url.hash) throw new Error("API Base URL 不能包含查询参数或片段");
   if (/\/(responses|chat\/completions)\/?$/i.test(url.pathname)) {
     throw new Error("API Base URL 请填写接口前缀，例如 https://example.com/v1，不要填写 /responses");
@@ -656,7 +675,7 @@ function normalizeBaseUrl(value) {
   return url.toString();
 }
 
-function createCatalogModel(platform, model, priority) {
+export function createCatalogModel(platform, model, priority) {
   const contextWindow = model.contextWindow;
   const currentProbe = model.compatibility?.status === "manual" ||
     model.compatibility?.probeVersion === MODEL_CAPABILITY_PROBE_VERSION &&
@@ -683,7 +702,7 @@ function createCatalogModel(platform, model, priority) {
       effort,
       description: REASONING_DESCRIPTIONS[effort],
     })),
-    // 没有配置档位时保留目录所需的结构值，中继不会向平台发送 effort。
+    // 没有配置档位时保留目录所需的结构值，兼容进程不向平台发送 effort。
     default_reasoning_level: model.defaultReasoningEffort || "low",
     default_reasoning_summary: "none",
     supports_reasoning_summaries: false,
@@ -697,21 +716,6 @@ function createCatalogModel(platform, model, priority) {
   };
   if (!hostedWebSearch) delete catalog.web_search_tool_type;
   return catalog;
-}
-
-function assertUniqueModelIds(platforms) {
-  const owners = new Map();
-  for (const platform of platforms) {
-    if (!platform.enabled) continue;
-    for (const model of platform.models ?? []) {
-      if (model.selected === false) continue;
-      const previousOwner = owners.get(model.id);
-      if (previousOwner) {
-        throw new Error(`模型 ID ${model.id} 在 ${previousOwner} 与 ${platform.name} 中重复`);
-      }
-      owners.set(model.id, platform.name);
-    }
-  }
 }
 
 function requiredText(value, label) {
@@ -930,28 +934,4 @@ function isCurrentDetection(compatibility, targetFingerprint) {
 
 function clonePlatform(platform) {
   return { ...platform, models: platform.models.map(cloneModel) };
-}
-
-async function readJson(path) {
-  try {
-    return JSON.parse(await readFile(path, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-async function writeJsonAtomic(path, value) {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const temporaryPath = `${path}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await rename(temporaryPath, path);
-  } catch (error) {
-    await unlink(temporaryPath).catch(() => undefined);
-    throw error;
-  }
 }

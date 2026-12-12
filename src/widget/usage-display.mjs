@@ -60,8 +60,8 @@ function formatConversationUsageSummary(usage, network, subagentLabel = "") {
       maximumFractionDigits: digits,
     })}`;
   };
-  const inputTokens = Number(usage?.inputTokens);
-  const cachedInputTokens = Number(usage?.cachedInputTokens);
+  const inputTokens = Number(usage?.missingCache ? usage.coveredInput : usage?.inputTokens);
+  const cachedInputTokens = Number(usage?.missingCache ? usage.coveredCache : usage?.cachedInputTokens);
   const cacheHitRate = Number.isFinite(inputTokens) && inputTokens > 0 &&
     Number.isFinite(cachedInputTokens)
     ? `${(cachedInputTokens / inputTokens * 100).toLocaleString(undefined, {
@@ -71,6 +71,8 @@ function formatConversationUsageSummary(usage, network, subagentLabel = "") {
     : "—";
   const firstToken = formatDuration(usage?.firstTokenLatencyMs);
   const speed = formatRate(usage?.outputSpeed);
+  const duration = formatDuration(usage?.durationMs);
+  const hasUsage = usage?.totalTokens > 0;
   const cost = usage?.cost ?? {};
   const latency = network?.latencyMs == null ? Number.NaN : Number(network.latencyMs);
   const latencyValue = Number.isFinite(latency) && latency >= 0
@@ -83,12 +85,15 @@ function formatConversationUsageSummary(usage, network, subagentLabel = "") {
       : `延时 ${latencyValue}`;
   return [
     ...(subagentLabel ? [subagentLabel] : []),
-    `本轮 Token ${formatTokenCount(usage?.totalTokens)}`,
-    `缓存命中率 ${cacheHitRate}`,
-    `累计 ${formatTokenCount(usage?.cumulativeTotalTokens)}`,
-    ...(firstToken ? [`首字 ${firstToken}`] : []),
+    ...(hasUsage ? [
+      `本轮 Token ${formatTokenCount(usage.totalTokens)}`,
+      "缓存命中率 " + cacheHitRate + (usage.missingCache && inputTokens > 0 ? "（部分）" : ""),
+    ] : [usage?.completed ? "本轮未获取到 Token 数据" : "等待 Token 数据"]),
+    ...(usage?.cumulativeTotalTokens > 0 ? [`累计 ${formatTokenCount(usage.cumulativeTotalTokens)}`] : []),
+    ...(firstToken ? [`首 Token ${firstToken}`] : []),
     ...(speed ? [`速率 ${speed}`] : []),
-    networkLatencyText,
+    ...(duration && !hasUsage ? [`总耗时 ${duration}`] : []),
+    ...(Number.isFinite(latency) ? [networkLatencyText] : []),
     cost.available ? `价格 ${cost.rangeCny
       ? `${formatCny(cost.rangeCny.min)}–${formatCny(cost.rangeCny.max)}`
       : formatCny(cost.totalCny)}` : "价格暂不可算",

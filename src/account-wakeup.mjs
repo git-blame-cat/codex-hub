@@ -1,7 +1,6 @@
 import { normalizeWakeupTimes } from "./account-store.mjs";
 import { sendWakeupRequest } from "./wakeup-client.mjs";
 
-const CHECK_INTERVAL_MS = 15_000;
 const MAX_SCHEDULE_DELAY_MS = 60_000;
 
 export class AccountWakeupManager {
@@ -16,7 +15,6 @@ export class AccountWakeupManager {
     this.abortController = new AbortController();
     this.timer = null;
     this.checkPromise = null;
-    this.lastCheckedAt = Date.now();
   }
 
   async start() {
@@ -31,17 +29,40 @@ export class AccountWakeupManager {
         }));
       }
     }
-    this.lastCheckedAt = Date.now();
-    this.timer = setInterval(() => {
-      if (this.checkPromise || this.abortController.signal.aborted) return;
-      this.checkPromise = this.checkSchedule()
-        .catch((error) => console.error(`[wakeup] 定时检查失败：${error.message}`))
-        .finally(() => { this.checkPromise = null; });
-    }, CHECK_INTERVAL_MS);
+    this.schedule();
+  }
+
+  checkClock() {
+    if (this.paused || this.checkPromise || this.clockOffset == null) return;
+    if (Math.abs(Date.now() - performance.now() - this.clockOffset) > 2000 ||
+        this.zone !== Intl.DateTimeFormat().resolvedOptions().timeZone) this.schedule();
+  }
+
+  schedule() {
+    clearTimeout(this.timer);
+    this.clockOffset = null;
+    if (this.abortController.signal.aborted || this.paused) return;
+    const slots = this.store.list().filter(a => a.authMode === "oauth" &&
+      a.authStatus === "active" && a.wakeup.enabled && !a.renewalPending)
+      .map(a => nextScheduledAt(a.wakeup)).filter(Number.isFinite);
+    if (!slots.length) return;
+    const due = Math.min(...slots);
+    this.zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const start = Date.now();
+    const monotonic = performance.now();
+    this.clockOffset = start - monotonic;
+    this.timer = setTimeout(() => {
+      const elapsed = performance.now() - monotonic;
+      if (this.checkPromise || this.paused || Math.abs(Date.now() - start - elapsed) > 2000 ||
+          this.zone !== Intl.DateTimeFormat().resolvedOptions().timeZone) return this.schedule();
+      this.checkPromise = this.checkSchedule(due).catch(() => {
+        this.onChange();
+      }).finally(() => { this.checkPromise = null; this.schedule(); });
+    }, Math.max(0, due - start));
   }
 
   close() {
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
     this.timer = null;
     this.abortController.abort(new Error("注入器已停止"));
   }
@@ -79,23 +100,21 @@ export class AccountWakeupManager {
       this.messages.set(accountId, { status: "error", text: error.message });
     }
     this.onChange();
+    this.schedule();
   }
 
-  async checkSchedule() {
+  async checkSchedule(scheduled) {
     const now = Date.now();
-    const previous = this.lastCheckedAt;
-    this.lastCheckedAt = now;
-    // Do not replay times missed while the computer was asleep or the clock moved.
-    if (now <= previous || now - previous > MAX_SCHEDULE_DELAY_MS) return;
-    const date = new Date(now);
+    if (now < scheduled || now - scheduled > MAX_SCHEDULE_DELAY_MS) return;
+    const date = new Date(scheduled);
     const dateKey = localDateKey(date);
     for (const account of this.store.list()) {
       if (this.abortController.signal.aborted) break;
       const settings = account.wakeup;
-      if (account.authMode !== "oauth" || account.authStatus !== "active" || !settings.enabled) continue;
+      if (account.authMode !== "oauth" || account.authStatus !== "active" || account.renewalPending || !settings.enabled) continue;
       for (const time of settings.times) {
         const due = localTimeAt(date, time);
-        if (!Number.isFinite(due) || due <= previous || due <= settings.updatedAt || due > now) continue;
+        if (!Number.isFinite(due) || due !== scheduled || due <= settings.updatedAt || due > now) continue;
         if (settings.scheduledDate === dateKey && settings.scheduledTimes.includes(time)) continue;
         // Claim before queuing: a restart or uncertain network result must not resend this slot.
         try {
@@ -108,7 +127,7 @@ export class AccountWakeupManager {
               ])],
             },
           }));
-          this.trigger(account.id, { date: dateKey, time });
+          this.trigger(account.id, { scheduled, date: dateKey, time, revision: settings.updatedAt });
         } catch (error) {
           if (this.store.get(account.id)) {
             this.messages.set(account.id, { status: "error", text: `无法保存定时执行记录：${error.message}` });
@@ -144,7 +163,7 @@ export class AccountWakeupManager {
   async run(accountId, slot) {
     const account = this.store.get(accountId);
     if (this.abortController.signal.aborted || !account) return;
-    if (slot && (!account.wakeup.enabled || !account.wakeup.times.includes(slot.time))) {
+    if (slot && (Date.now() - slot.scheduled > MAX_SCHEDULE_DELAY_MS || slot.revision !== account.wakeup.updatedAt || !account.wakeup.enabled || !account.wakeup.times.includes(slot.time))) {
       this.messages.set(accountId, { status: "success", text: "设置已变更，已取消排队的定时唤醒" });
       return;
     }

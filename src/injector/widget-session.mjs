@@ -38,28 +38,32 @@ function createWidgetSession(dependencies) {
   }
 
   function snapshot(previous) {
-    const account = dependencies.accountManager.getViewModel();
+    const official = dependencies.platformId === "official";
+    const accounts = dependencies.accounts;
+    const account = official
+      ? accounts.manager.getViewModel()
+      : { accounts: [], windows: [], currentAccountId: null, operation: null };
     const core = {
       version: dependencies.appDisplayVersion,
       appUpdate: dependencies.appUpdate ?? null,
-      codexRuntime: dependencies.codexRuntime ?? null,
-      injectionMode: dependencies.injectionMode,
       accounts: account.accounts.map((item) => ({
         ...item,
-        wakeup: dependencies.wakeupManager.getViewModel(item.id),
+        wakeup: accounts.wakeup.getViewModel(item.id),
       })),
       windows: account.windows,
       currentAccountId: account.currentAccountId,
-      operation: account.operation,
+      // 账号库可能已读出，但还没核对官方登录。此时只展示，不能导出。
+      canCopyMigration: official && !!accounts.ready,
+      operation: official && !accounts.ready && !accounts.error
+        ? { state: "loading", message: "正在核对当前登录，完成后即可操作账号…" }
+        : account.operation,
       safeRestart: dependencies.safeRestart ?? null,
-      context: dependencies.contextManager.getViewModel(),
-      hostHealth: dependencies.hostHealth,
-      turnState: dependencies.tokenUsageManager.getTurnStateViewModel?.(
-        dependencies.hostHealth?.threadId,
-      ) ?? { byteLength: null, model: null, observedAt: null },
+      instances: dependencies.instances,
+      platformId: dependencies.platformId,
+      notice: dependencies.notice,
     };
-    const extraModels = dependencies.extraModelManager.getViewModel();
-    const network = dependencies.modelRouterManager.getNetworkViewModel?.() ?? null;
+    const extraModels = dependencies.models;
+    const network = null;
     const usage = tokenUsageView(Date.now());
     const sameTurns = usage.turns === previous?.usage.turns;
     const signatures = sameTurns ? previous.signatures : new Map();
@@ -76,7 +80,9 @@ function createWidgetSession(dependencies) {
     return {
       core, extraModels, network, usage, signatures,
       coreJson: JSON.stringify(core),
-      modelsJson: JSON.stringify(extraModels),
+      modelsJson: previous?.extraModels === extraModels ? previous.modelsJson :
+        JSON.stringify({ ...extraModels, deepSeekBalance: undefined }),
+      balanceJson: JSON.stringify(extraModels?.deepSeekBalance),
       networkJson: JSON.stringify(network),
       usageDelta: { status: usage.status, error: usage.error ?? null, updates, removedTurnIds },
     };
@@ -92,14 +98,12 @@ function createWidgetSession(dependencies) {
     }
     const updates = [];
     if (next.coreJson !== previous.coreJson) {
-      updates.push(widget.widgetUpdateExpressionJson(JSON.stringify({
-        ...next.core, extraModels: next.extraModels,
-      }), revision));
-    } else if (next.modelsJson !== previous.modelsJson) {
-      updates.push(widget.widgetExtraModelsUpdateExpressionJson(next.modelsJson, revision));
+      updates.push(widget.widgetUpdateExpressionJson(next.coreJson, revision));
     }
-    if (next.networkJson !== previous.networkJson) {
-      updates.push(widget.widgetNetworkUpdateExpressionJson(next.networkJson));
+    if (next.modelsJson !== previous.modelsJson) {
+      updates.push(widget.widgetExtraModelsUpdateExpressionJson(JSON.stringify(next.extraModels), revision + "-models"));
+    } else if (next.balanceJson !== previous.balanceJson) {
+      updates.push("window.__codexQuotaWidget.updateBalance(" + next.balanceJson + ")");
     }
     if (next.usage.status !== previous.usage.status ||
       (next.usage.error ?? null) !== (previous.usage.error ?? null) ||

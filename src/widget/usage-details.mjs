@@ -4,13 +4,14 @@ function createUsageDetails({ paginateDetails, detailTitle, phaseText, primaryTe
     const details = Array.isArray(usage?.generationDetails) ? usage.generationDetails : [];
     const averageParts = [];
     if (Number(usage?.firstTokenLatencyMs) > 0) {
-      averageParts.push(`平均首字 ${formatFirstTokenLatency(usage.firstTokenLatencyMs)}`);
+      averageParts.push(`整轮首 Token ${formatFirstTokenLatency(usage.firstTokenLatencyMs)}`);
     }
     if (Number(usage?.outputSpeed) > 0) {
-      averageParts.push(`平均速率 ${formatGenerationRate(usage.outputSpeed)}`);
+      averageParts.push(`${usage.outputIncludesTools ? "综合速率" : "正文速率"} ${formatGenerationRate(usage.outputSpeed)}`);
     }
     const averageLatencyMs = averageNetworkLatency(details);
-    if (details.length > 0) {
+    if (usage?.durationMs > 0) averageParts.push("总耗时 " + formatMetricDuration(usage.durationMs));
+    if (averageLatencyMs != null) {
       averageParts.push(`平均延时 ${averageLatencyMs == null
         ? "—"
         : formatMetricDuration(averageLatencyMs)}`);
@@ -19,7 +20,7 @@ function createUsageDetails({ paginateDetails, detailTitle, phaseText, primaryTe
     if (details.length === 0) {
       const unavailable = document.createElement("div");
       unavailable.style.cssText = "margin-top:2px;padding-top:5px;border-top:1px solid rgba(127,127,127,.14);color:var(--color-token-text-tertiary,#9a9aa4);font-size:10px";
-      unavailable.textContent = `请求明细不可用${averageText ? ` · ${averageText}` : ""}`;
+      unavailable.textContent = `没有逐响应记录${averageText ? ` · ${averageText}` : ""}`;
       container.append(unavailable);
       return;
     }

@@ -20,14 +20,9 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
     const data = state.data.extraModels ?? {};
     const platforms = Array.isArray(data.platforms) ? data.platforms : [];
     const supported = data.supported !== false;
-    const pendingRestart = Boolean(data.pendingRestart);
     const modelOperation = data.operation ?? state.extraModelOperationDraft;
     const operationBusy = modelOperation?.state === "loading";
-    const catalogConflicts = Array.isArray(data.catalogConflicts) ? data.catalogConflicts : [];
     const statusMessage = renderExtraModelFeedback(data, modelOperation);
-    const catalogConflictMessage = catalogConflicts.length
-      ? `<div class="quota-error">以下自定义模型 ID 已被新官方目录占用，本次注入优先使用官方模型，其他自定义模型不受影响：${catalogConflicts.map((item) => escapeHtml(item.modelId)).join("、")}</div>`
-      : "";
     const content = state.extraPlatformDraft
       ? renderExtraPlatformForm(state.extraPlatformDraft, supported && !operationBusy)
       : `<div class="extra-platform-toolbar"><span>DeepSeek 已内置；其他兼容平台仍可手动添加</span><button class="btn primary extra-platform-add" type="button" ${supported && !operationBusy ? "" : "disabled"}>添加平台</button></div>
@@ -43,10 +38,9 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
           : '<div class="context-empty">尚未添加额外模型平台</div>'}</div>`;
     return `
       <header class="panel-head"><div class="panel-title-wrap"><button class="icon-btn extra-models-back" type="button" aria-label="${state.extraPlatformDraft ? "返回模型管理" : "返回账号额度"}">←</button><div><div class="panel-title">模型管理</div><div class="panel-subtitle">平台、模型与兼容能力</div></div></div>${renderPanelControls()}</header>
-      <section class="provider-summary"><div class="provider-status"><span class="${platforms.some((platform) => platform.enabled) ? "enabled" : "disabled"}">${platforms.some((platform) => platform.enabled) ? "已配置启用平台" : "暂无启用平台"}</span><span class="badge">${platforms.length} 个平台</span>${pendingRestart ? '<span class="badge pending-restart">等待重启生效</span>' : ""}</div><div class="provider-note">保存不检测、不消耗模型 Token。可在每个模型下单独检测并填入参数，也可手动配置。只有点击检测才发送真实模型请求。</div></section>
+      <section class="provider-summary"><div class="provider-status"><span class="${platforms.some((platform) => platform.enabled) ? "enabled" : "disabled"}">${platforms.some((platform) => platform.enabled) ? "已配置启用平台" : "暂无启用平台"}</span><span class="badge">${platforms.length} 个平台</span></div><div class="provider-note">保存不检测、不消耗模型 Token。可在每个模型下单独检测并填入参数，也可手动配置。只有点击检测才发送真实模型请求。</div></section>
       ${content}
-      ${catalogConflictMessage}
-      ${supported ? "" : '<div class="quota-error">额外模型共存当前仅支持 macOS 和 Windows。</div>'}
+      ${supported ? "" : '<div class="quota-error">平台管理当前仅支持 macOS 和 Windows。</div>'}
       <div class="extra-model-feedback" aria-live="polite">${statusMessage}</div>`;
   }
 
@@ -168,8 +162,10 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
     const discovery = extraModels?.modelDiscovery;
     if (state.extraPlatformDraft?.preset !== "deepseek" ||
       discovery?.platformId !== state.extraPlatformDraft.id ||
-      Number(discovery.revision) <= state.extraModelDiscoveryRevision) return false;
-    state.extraModelDiscoveryRevision = Number(discovery.revision);
+      !discovery?.requestId || discovery.requestId !== state.modelDiscoveryRequest?.id ||
+      state.modelDiscoveryRequest?.draft !== state.extraPlatformDraft) return false;
+    state.modelDiscoveryRequest = null;
+    state.dirty.add(state.extraPlatformDraft.id);
     setExtraPlatformDraft({
       ...state.extraPlatformDraft,
       models: Array.isArray(discovery.models)
@@ -185,6 +181,21 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
 
   function patchExtraModelsDom(extraModels, { clearDraftOperation = false } = {}) {
     const saving = state.extraPlatformSaveRequest;
+    const before = state.data.extraModels?.platforms ?? [];
+    const after = extraModels?.platforms ?? [];
+    const listChanged = before.length !== after.length || before.some((p, index) =>
+      p.id !== after[index].id || p.revision !== after[index].revision);
+    if (state.removingPlatform && !after.some(p => p.id === state.removingPlatform)) {
+      state.dirty.delete(state.removingPlatform);
+      state.extraPlatformDrafts.delete(state.removingPlatform);
+      if (state.extraPlatformDraft?.id === state.removingPlatform) setExtraPlatformDraft(null);
+      state.removingPlatform = null;
+    }
+    if (extraModels?.messageState === "error") state.removingPlatform = null;
+    for (const [id, draft] of state.extraPlatformDrafts) {
+      if (!id || state.dirty.has(id) || saving?.draft === draft || state.extraPlatformDraft === draft) continue;
+      if (!after.some(p => p.id === id && p.revision === draft.revision)) state.extraPlatformDrafts.delete(id);
+    }
     if (saving && extraModels?.platformSave?.requestId === saving.requestId) {
       const previousId = saving.draft.id;
       const draft = state.extraPlatformDrafts.get(previousId);
@@ -196,12 +207,17 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
           }
         }
         state.extraPlatformDrafts.delete(previousId);
+        if (draft === saving.draft) state.dirty.delete(previousId);
         draft.id = extraModels.platformSave.platformId;
+        draft.revision = extraModels.platforms.find(p => p.id === draft.id)?.revision ?? draft.revision;
+        if (state.dirty.delete(previousId)) state.dirty.add(draft.id);
         state.extraPlatformDrafts.set(draft.id, draft);
         for (const pending of state.extraModelDetectionRequests.values()) {
           if (pending.platformId === previousId) pending.platformId = draft.id;
         }
       }
+      state.extraPlatformSaveRequest = null;
+    } else if (saving && extraModels?.messageState === "error") {
       state.extraPlatformSaveRequest = null;
     }
     const discoveryChanged = applyExtraModelDiscovery(extraModels);
@@ -212,19 +228,13 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
     if (!wrap) return;
     patchPanelBalance(wrap);
     if (state.page !== "extra-models") return;
+    if (!state.extraPlatformDraft && listChanged) { render(); return; }
     const data = state.data.extraModels ?? {};
     const platforms = Array.isArray(data.platforms) ? data.platforms : [];
     const operation = data.operation ?? state.extraModelOperationDraft;
     const busy = operation?.state === "loading";
     const feedback = wrap.querySelector(".extra-model-feedback");
     if (feedback) feedback.innerHTML = renderExtraModelFeedback(data, operation);
-    const pendingBadge = wrap.querySelector(".pending-restart");
-    if (data.pendingRestart && !pendingBadge) {
-      const status = wrap.querySelector(".provider-status");
-      status?.insertAdjacentHTML("beforeend", '<span class="badge pending-restart">等待重启生效</span>');
-    } else if (!data.pendingRestart) {
-      pendingBadge?.remove();
-    }
     wrap.querySelector(".extra-platform-add")?.toggleAttribute("disabled", busy);
     for (const card of wrap.querySelectorAll(".extra-platform-card")) {
       const platform = platforms.find((item) => item.id === card.dataset.platformId);
@@ -292,6 +302,7 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
       const index = draft.models.findIndex(model => model.id === pending.modelId);
       const model = draft.models[index];
       if (!model) continue;
+      if (result.model) state.dirty.add(draft.id);
       draft.models[index] = { ...model, ...(result.model ? {
         compatibility: result.model.compatibility,
         reasoningEfforts: result.model.reasoningEfforts,
@@ -372,14 +383,6 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
   }
 
   function bindModelNavigation(wrap) {
-wrap.querySelector(".context-open")?.addEventListener("click", () => {
-      captureDetailPanelBaseSize(wrap);
-      state.page = "context";
-      state.contextEditingSlug = null;
-      state.pinned = true;
-      state.dismissed = false;
-      render();
-    });
 wrap.querySelector(".extra-models-open")?.addEventListener("click", () => {
       captureDetailPanelBaseSize(wrap);
       state.page = "extra-models";
@@ -387,12 +390,6 @@ wrap.querySelector(".extra-models-open")?.addEventListener("click", () => {
       state.extraModelOperationDraft = null;
       state.pinned = true;
       state.dismissed = false;
-      render();
-    });
-wrap.querySelector(".context-back")?.addEventListener("click", () => {
-      state.page = "accounts";
-      resetDetailPanelSize();
-      state.contextEditingSlug = null;
       render();
     });
 wrap.querySelector(".extra-models-back")?.addEventListener("click", () => {

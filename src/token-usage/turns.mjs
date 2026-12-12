@@ -1,7 +1,6 @@
 import { createToolExecutionLedger } from "../tool-executions.mjs";
 import { resolveContextTier, accumulateTokenCost } from "../token-pricing.mjs";
-import { ROLLOUT_PARSER_VERSION, TOKEN_FIELDS, toCamelCase, positiveInteger, MAX_SEEN_USAGE_RESPONSE_IDS, nonEmptyString, MAX_PENDING_USAGE_RECORDS, positiveNumber, MODEL_SOURCE_PRIORITY, MAX_HISTORICAL_SEGMENTS } from "./contract.mjs";
-import { resetGenerationUsageAttribution } from "./generation.mjs";
+import { TOKEN_FIELDS, toCamelCase, positiveInteger, nonEmptyString, positiveNumber, MODEL_SOURCE_PRIORITY } from "./contract.mjs";
 
 function emptyTurn(turnId, threadId, source, rolloutPath = "") {
   return {
@@ -10,7 +9,6 @@ function emptyTurn(turnId, threadId, source, rolloutPath = "") {
     taskKey: threadId,
     source,
     rolloutPath,
-    rolloutUsageFallback: false,
     isSubagent: false,
     isSubagentSummary: false,
     rootThreadId: threadId,
@@ -28,15 +26,9 @@ function emptyTurn(turnId, threadId, source, rolloutPath = "") {
     reasoningOutputTokens: 0,
     totalTokens: 0,
     cumulativeTotalTokens: 0,
-    rolloutTokenCountTotalTokens: 0,
-    responseCumulativeTotalTokens: 0,
-    rolloutParserVersion: 0,
-    usageResponseIds: [],
     modelContextWindow: 0,
     model: "",
     modelSource: "",
-    generationMetricsVersion: 0,
-    generationMetricsEnabled: false,
     firstTokenLatencyMs: null,
     firstTokenLatencyTotalMs: 0,
     firstTokenLatencySamples: 0,
@@ -48,9 +40,6 @@ function emptyTurn(turnId, threadId, source, rolloutPath = "") {
     networkLatency: null,
     generationDetails: [],
     toolExecutionLedger: createToolExecutionLedger(),
-    pendingGenerationSamples: [],
-    pendingGenerationUsages: [],
-    pendingToolTimings: [],
     detailsCompacted: false,
     costRevision: 0,
     segments: [],
@@ -65,77 +54,6 @@ function turnBelongsToThread(turn, threadId) {
   return turn.threadId === normalizedThreadId ||
     turn.rootThreadId === normalizedThreadId ||
     turn.parentThreadId === normalizedThreadId;
-}
-
-function prepareRolloutUsageTurn(turn) {
-  if (positiveInteger(turn.rolloutParserVersion) === ROLLOUT_PARSER_VERSION) return;
-  for (const field of TOKEN_FIELDS) turn[toCamelCase(field)] = 0;
-  turn.cumulativeTotalTokens = 0;
-  turn.rolloutTokenCountTotalTokens = 0;
-  turn.responseCumulativeTotalTokens = 0;
-  turn.usageResponseIds = [];
-  turn.segments = [];
-  turn.costRevision = positiveInteger(turn.costRevision) + 1;
-  turn.rolloutParserVersion = ROLLOUT_PARSER_VERSION;
-  resetGenerationUsageAttribution(turn);
-}
-
-function markUsageResponse(turn, responseId) {
-  const normalized = nonEmptyString(responseId);
-  if (!normalized) return false;
-  if (!Array.isArray(turn.usageResponseIds)) turn.usageResponseIds = [];
-  if (turn.usageResponseIds.includes(normalized)) return false;
-  turn.usageResponseIds.push(normalized);
-  if (turn.usageResponseIds.length > MAX_SEEN_USAGE_RESPONSE_IDS) {
-    turn.usageResponseIds.splice(
-      0,
-      turn.usageResponseIds.length - MAX_SEEN_USAGE_RESPONSE_IDS,
-    );
-  }
-  return true;
-}
-
-function enqueuePendingUsageRecord(state, turnId, responseId, usage) {
-  if (!Array.isArray(state.pendingUsageRecords)) state.pendingUsageRecords = [];
-  state.pendingUsageRecords.push({
-    turnId,
-    responseId,
-    usage: normalizeRolloutUsage(usage),
-  });
-  if (state.pendingUsageRecords.length > MAX_PENDING_USAGE_RECORDS) {
-    state.pendingUsageRecords.splice(
-      0,
-      state.pendingUsageRecords.length - MAX_PENDING_USAGE_RECORDS,
-    );
-  }
-}
-
-function consumePendingUsageRecord(state, turnId, summaryUsage) {
-  if (!Array.isArray(state.pendingUsageRecords)) return null;
-  const normalizedSummary = normalizeRolloutUsage(summaryUsage);
-  let index = state.pendingUsageRecords.findIndex((record) =>
-    record.turnId === turnId && usagesEqual(record.usage, normalizedSummary));
-  if (index < 0 && !hasItemizedUsage(normalizedSummary)) {
-    // Compaction summaries in some Codex versions expose only a thread-level
-    // total. They cannot be priced independently, but a preceding exact
-    // response record already contains the complete breakdown.
-    index = state.pendingUsageRecords.findIndex((record) => record.turnId === turnId);
-  }
-  if (index < 0) return null;
-  return state.pendingUsageRecords.splice(index, 1)[0] ?? null;
-}
-
-function usagesEqual(left, right) {
-  if (!left || !right) return false;
-  return TOKEN_FIELDS.every((field) =>
-    positiveNumber(left[field]) === positiveNumber(right[field]));
-}
-
-function hasItemizedUsage(usage) {
-  if (!usage) return false;
-  return TOKEN_FIELDS
-    .filter((field) => field !== "total_tokens")
-    .some((field) => positiveNumber(usage[field]) > 0);
 }
 
 function addUsage(turn, usage, model, modelSource = turn.modelSource) {
@@ -166,11 +84,6 @@ function addUsage(turn, usage, model, modelSource = turn.modelSource) {
     });
   }
   turn.costRevision = positiveInteger(turn.costRevision) + 1;
-}
-
-function turnHasUnknownModel(turn) {
-  return !nonEmptyString(turn?.model) ||
-    (Array.isArray(turn?.segments) && turn.segments.some((segment) => !nonEmptyString(segment?.model)));
 }
 
 function fillUnknownSegmentModels(turn, model, modelSource) {
@@ -225,18 +138,6 @@ function calculateTurnCost(turn, pricingManager) {
   return cost;
 }
 
-function normalizeProtocolUsage(value) {
-  if (!value || typeof value !== "object") return null;
-  return {
-    input_tokens: positiveNumber(value.inputTokens),
-    cached_input_tokens: positiveNumber(value.cachedInputTokens),
-    cache_write_input_tokens: positiveNumber(value.cacheWriteInputTokens),
-    output_tokens: positiveNumber(value.outputTokens),
-    reasoning_output_tokens: positiveNumber(value.reasoningOutputTokens),
-    total_tokens: positiveNumber(value.totalTokens),
-  };
-}
-
 function normalizeRolloutUsage(value) {
   if (!value || typeof value !== "object") return null;
   return Object.fromEntries(TOKEN_FIELDS.map((field) => [field, positiveNumber(value[field])]));
@@ -263,28 +164,4 @@ function mergeUsageSegment(segments, segment) {
   segments.push({ model, modelSource, contextTier, usage });
 }
 
-function compactUsageSegments(segments) {
-  if (segments.length <= MAX_HISTORICAL_SEGMENTS) return;
-  const grouped = new Map();
-  for (const segment of segments) {
-    const model = String(segment?.model ?? "");
-    const modelSource = String(segment?.modelSource ?? (model ? "thread" : ""));
-    const usage = normalizeRolloutUsage(segment?.usage) ?? normalizeRolloutUsage({});
-    const contextTier = segment?.contextTier || resolveContextTier(model, usage.input_tokens);
-    const key = `${model}\u0000${modelSource}\u0000${contextTier}`;
-    const existing = grouped.get(key);
-    if (!existing) {
-      grouped.set(key, {
-        model,
-        modelSource,
-        contextTier,
-        usage,
-      });
-      continue;
-    }
-    for (const field of TOKEN_FIELDS) existing.usage[field] += usage[field];
-  }
-  segments.splice(0, segments.length, ...grouped.values());
-}
-
-export { turnHasUnknownModel, calculateTurnCost, mergeUsageSegment, compactUsageSegments, emptyTurn, turnBelongsToThread, normalizeRolloutUsage, prepareRolloutUsageTurn, markUsageResponse, enqueuePendingUsageRecord, consumePendingUsageRecord, addUsage, fillUnknownSegmentModels, setTurnModel, normalizeProtocolUsage };
+export { calculateTurnCost, mergeUsageSegment, emptyTurn, turnBelongsToThread, normalizeRolloutUsage, addUsage, fillUnknownSegmentModels, setTurnModel };

@@ -68,10 +68,10 @@ function pipeResponsesToolStream(upstream, response, prepared, history) {
       const value = JSON.parse(data);
       const eventName = declaredEventName || text(value?.type) || "message";
       for (const output of translator.accept(eventName, value)) {
-        writeSse(response, output.event, output.data);
         if (["response.completed", "response.incomplete"].includes(output.data?.type)) {
           history.remember(output.data.response, prepared.source.tools);
         }
+        writeSse(response, output.event, output.data);
       }
     } catch (error) {
       failed = true;

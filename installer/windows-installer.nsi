@@ -1,97 +1,57 @@
 Unicode True
 RequestExecutionLevel user
-!include LogicLib.nsh
-
-!ifndef VERSION
-  !error "VERSION is required"
-!endif
-!ifndef INPUT_EXE
-  !error "INPUT_EXE is required"
-!endif
-!ifndef WINDOWS_RELAY_EXE
-  !error "WINDOWS_RELAY_EXE is required"
-!endif
-!ifndef WSL_RELAY_EXE
-  !error "WSL_RELAY_EXE is required"
-!endif
-!ifndef APP_ICON
-  !error "APP_ICON is required"
-!endif
-!ifndef NODE_LICENSE
-  !error "NODE_LICENSE is required"
-!endif
-!ifndef OUTPUT_EXE
-  !error "OUTPUT_EXE is required"
-!endif
-
-Name "Codex Quota Injector"
+!define PRODUCT "Codex Quota Direct"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexQuotaDirect"
+Name "${PRODUCT} ${VERSION} (${ARCH})"
 OutFile "${OUTPUT_EXE}"
 Icon "${APP_ICON}"
 UninstallIcon "${APP_ICON}"
-InstallDir "$LOCALAPPDATA\Programs\Codex Quota Injector"
-InstallDirRegKey HKCU "Software\Codex Quota Injector" "InstallDir"
+InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 SetCompressor /SOLID lzma
 
-Page directory
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
 Section "Install"
   SetShellVarContext current
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File "/oname=Codex Quota Injector update.exe" "${INPUT_EXE}"
-  ExecWait '"$PLUGINSDIR\Codex Quota Injector update.exe" --prepare-update' $0
-  ${If} $0 != 0
-    MessageBox MB_ICONSTOP "无法安全关闭正在运行的 Codex Quota Injector 或 Codex，安装已取消。" /SD IDOK
-    SetErrorLevel 2
-    Quit
-  ${EndIf}
   SetOutPath "$INSTDIR"
+  SetOverwrite on
   ClearErrors
-  File "/oname=Codex Quota Injector.exe" "${INPUT_EXE}"
-  ${If} ${Errors}
-    MessageBox MB_ICONSTOP "主程序被占用或写入失败，安装已取消；当前正式版本未变更。" /SD IDOK
-    SetErrorLevel 3
-    Quit
-  ${EndIf}
+  File "/oname=${PRODUCT}.exe" "${INPUT_EXE}"
   File "/oname=AppIcon.ico" "${APP_ICON}"
   File "/oname=NODE_LICENSE.txt" "${NODE_LICENSE}"
-  Delete "$INSTDIR\relay\codex-quota-relay-windows-*"
-  Delete "$INSTDIR\relay\codex-quota-relay-wsl-*"
-  SetOutPath "$INSTDIR\relay"
-  File "/oname=codex-quota-relay-windows-${VERSION}.exe" "${WINDOWS_RELAY_EXE}"
-  File "/oname=codex-quota-relay-wsl-${VERSION}" "${WSL_RELAY_EXE}"
-  SetOutPath "$INSTDIR"
-
-  WriteRegStr HKCU "Software\Codex Quota Injector" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex Quota Injector" "DisplayName" "Codex Quota Injector"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex Quota Injector" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex Quota Injector" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex Quota Injector" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex Quota Injector" "NoModify" 1
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex Quota Injector" "NoRepair" 1
-
-  CreateDirectory "$SMPROGRAMS\Codex Quota Injector"
-  CreateShortCut "$SMPROGRAMS\Codex Quota Injector\Codex Quota Injector.lnk" "$INSTDIR\Codex Quota Injector.exe" "" "$INSTDIR\AppIcon.ico"
-  CreateShortCut "$DESKTOP\Codex Quota Injector.lnk" "$INSTDIR\Codex Quota Injector.exe" "" "$INSTDIR\AppIcon.ico"
+  IfErrors failed
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  CreateShortCut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${PRODUCT}.exe" "--explicit-start" "$INSTDIR\AppIcon.ico"
+  CreateShortCut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${PRODUCT}.exe" "--explicit-start" "$INSTDIR\AppIcon.ico"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT}"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\AppIcon.ico"
+  WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKCU "${KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+  IfErrors failed
+  Goto done
+  failed:
+    SetErrorLevel 1
+    Abort "Installation failed. Close Codex Quota Direct before reinstalling."
+  done:
 SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  Delete "$DESKTOP\Codex Quota Injector.lnk"
-  Delete "$SMPROGRAMS\Codex Quota Injector\Codex Quota Injector.lnk"
-  RMDir "$SMPROGRAMS\Codex Quota Injector"
-  Delete "$INSTDIR\Codex Quota Injector.exe"
+  ClearErrors
+  Delete "$INSTDIR\${PRODUCT}.exe"
+  IfErrors 0 +3
+    SetErrorLevel 1
+    Abort "Close Codex Quota Direct before uninstalling."
+  Delete "$DESKTOP\${PRODUCT}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$INSTDIR\AppIcon.ico"
   Delete "$INSTDIR\NODE_LICENSE.txt"
-  Delete "$INSTDIR\relay\codex-quota-relay-windows-*"
-  Delete "$INSTDIR\relay\codex-quota-relay-wsl-*"
-  RMDir "$INSTDIR\relay"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
-  DeleteRegKey HKCU "Software\Codex Quota Injector"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Codex Quota Injector"
+  DeleteRegKey HKCU "${KEY}"
 SectionEnd

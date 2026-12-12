@@ -9,10 +9,10 @@ if ! command -v node >/dev/null 2>&1 && [[ -s "$HOME/.nvm/nvm.sh" ]]; then
 fi
 
 if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-  echo "Node.js 22 or newer is required."
+  echo "Node.js 22.23.1 or newer is required."
   exit 1
 fi
-if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' 2>/dev/null; then
-  echo "Node.js 22 or newer is required. Current version: $(node --version 2>/dev/null)"
+if ! node -e 'process.exit(process.versions.node.localeCompare("22.23.1", "en", { numeric: true }) >= 0 ? 0 : 1)' 2>/dev/null; then
+  echo "Node.js 22.23.1 or newer is required. Current version: $(node --version 2>/dev/null)"
   exit 1
 fi

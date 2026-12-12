@@ -1,5 +1,5 @@
 // Browser-serializable factory: all external values arrive through this explicit boundary.
-function createUsageTooltip({ state, conversationTooltipPointer, appendGenerationDetails, syncConversationScrollbarPadding, conversationSubagentLabel, formatContextTier, formatUnitPrice, ensureConversationTokenTooltip, positionConversationTokenTooltip, clearConversationTooltipTimer, isLightTheme, formatTokenCount, formatCny, formatTooltipPercent, formatExchangeRate }) {
+function createUsageTooltip({ state, conversationTooltipPointer, appendGenerationDetails, syncConversationScrollbarPadding, conversationSubagentLabel, cacheWriteLabel, formatContextTier, formatUnitPrice, ensureConversationTokenTooltip, positionConversationTokenTooltip, clearConversationTooltipTimer, isLightTheme, formatTokenCount, formatCny, formatTooltipPercent, formatExchangeRate }) {
   const formatAmount = (amount, range) => range
     ? `${formatCny(range.min)}–${formatCny(range.max)}`
     : formatCny(amount);
@@ -32,6 +32,19 @@ function createUsageTooltip({ state, conversationTooltipPointer, appendGeneratio
     header.append(title, total);
     tooltip.append(header);
 
+    if (usage.totalTokens > 0) appendCostDetails(tooltip, usage, cost);
+    else appendGenerationDetails(tooltip, usage);
+
+    state.conversationTooltipTarget = line;
+    state.conversationTooltipPointer = conversationTooltipPointer(event, line);
+    tooltip.hidden = false;
+    tooltip.style.visibility = "hidden";
+    syncConversationScrollbarPadding(tooltip);
+    positionConversationTokenTooltip(line, tooltip);
+    tooltip.style.visibility = "visible";
+  }
+
+  function appendCostDetails(tooltip, usage, cost) {
     const rows = document.createElement("div");
     rows.style.cssText = "display:grid;gap:5px;padding:7px 0;border-top:1px solid rgba(127,127,127,.2);border-bottom:1px solid rgba(127,127,127,.2)";
     const tiers = getConversationTooltipTiers(cost, usage);
@@ -53,21 +66,34 @@ function createUsageTooltip({ state, conversationTooltipPointer, appendGeneratio
         );
       }
     };
-    appendTierRows(
-      "未缓存输入",
-      "ordinaryInput",
-      (tierUsage) => tierUsage.input_tokens - tierUsage.cached_input_tokens - tierUsage.cache_write_input_tokens,
-    );
-    appendTierRows("缓存输入", "cachedInput", (tierUsage) => tierUsage.cached_input_tokens);
-    appendTierRows("缓存写入", "cacheWriteInput", (tierUsage) => tierUsage.cache_write_input_tokens);
+    if (usage.missingCache) {
+      appendConversationTooltipMetricRow(rows, "输入与缓存输入", "—", "部分来源缺少可核对的明细");
+    } else {
+      appendTierRows(
+        "输入",
+        "ordinaryInput",
+        (tierUsage) => tierUsage.input_tokens - tierUsage.cached_input_tokens - tierUsage.cache_write_input_tokens,
+      );
+      appendTierRows("缓存输入", "cachedInput", (tierUsage) => tierUsage.cached_input_tokens);
+    }
+    for (const tier of tiers) {
+      if (tier.usage.cache_write_input_tokens === 0) continue;
+      appendConversationTooltipRow(
+        rows,
+        `${cacheWriteLabel(tier.cost)}${tier.labelSuffix}`,
+        tier.usage.cache_write_input_tokens,
+        tier.cost,
+        "cacheWriteInput",
+      );
+    }
+    const input = usage.missingCache ? usage.coveredInput : inputSummary.inputTokens;
+    const cached = usage.missingCache ? usage.coveredCache : inputSummary.cachedInputTokens;
     appendConversationTooltipMetricRow(
-      rows,
-      "缓存命中率",
-      formatTooltipPercent(inputSummary.inputTokens > 0
-        ? inputSummary.cachedInputTokens / inputSummary.inputTokens * 100
-        : null),
-      `${formatTokenCount(inputSummary.cachedInputTokens)} / ${formatTokenCount(inputSummary.inputTokens)}`,
+      rows, usage.missingCache ? "缓存命中率（部分）" : "缓存命中率",
+      formatTooltipPercent(input > 0 ? cached / input * 100 : null),
+      input > 0 ? formatTokenCount(cached) + " / " + formatTokenCount(input) : "无可核对的输入",
     );
+    if (usage.unverified) appendConversationTooltipMetricRow(rows, "上游用量", "待核对", "未计入费用");
     appendTierRows("输出", "output", (tierUsage) => tierUsage.output_tokens);
 
     appendGenerationDetails(rows, usage);
@@ -101,20 +127,27 @@ function createUsageTooltip({ state, conversationTooltipPointer, appendGeneratio
     }
     tooltip.append(rows);
 
+    if (cost.cumulativeAvailable != null) appendCumulativeCost(tooltip, usage, cost);
+    appendPricingFooter(tooltip, usage, cost);
+  }
+
+  function appendCumulativeCost(tooltip, usage, cost) {
     const cumulative = document.createElement("div");
     cumulative.style.cssText = "display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding-top:7px;font-weight:650";
     const cumulativeLabel = document.createElement("span");
-    cumulativeLabel.textContent = cost.cumulativeRangeCny ? "累计 Token 估价" : "累计费用";
+    cumulativeLabel.textContent = usage.isSubagent ? "子智能体累计估价" : "本对话累计估价";
     const cumulativeAmount = document.createElement("strong");
     cumulativeAmount.style.cssText = "font-variant-numeric:tabular-nums;white-space:nowrap";
     cumulativeAmount.textContent = cost.cumulativeAvailable
       ? formatAmount(cost.cumulativeCny, cost.cumulativeRangeCny)
       : Number(cost.cumulativeCny) > 0
-        ? `${cost.cumulativeRangeCny ? "已估算" : "已确认"} ${formatAmount(cost.cumulativeCny, cost.cumulativeRangeCny)} · 待确认 ${Number(cost.cumulativePendingTurns) || 1} 轮`
+        ? `已估算 ${formatAmount(cost.cumulativeCny, cost.cumulativeRangeCny)} · 待确认 ${Number(cost.cumulativePendingTurns) || 1} 轮`
         : "待确认";
     cumulative.append(cumulativeLabel, cumulativeAmount);
     tooltip.append(cumulative);
+  }
 
+  function appendPricingFooter(tooltip, usage, cost) {
     const footer = document.createElement("div");
     footer.style.cssText = "display:grid;gap:2px;margin-top:7px;color:var(--color-token-text-tertiary,#9a9aa4);font-size:10px;line-height:15px";
     const pricing = document.createElement("span");
@@ -154,14 +187,6 @@ function createUsageTooltip({ state, conversationTooltipPointer, appendGeneratio
       footer.append(exchange);
     }
     tooltip.append(footer);
-
-    state.conversationTooltipTarget = line;
-    state.conversationTooltipPointer = conversationTooltipPointer(event, line);
-    tooltip.hidden = false;
-    tooltip.style.visibility = "hidden";
-    syncConversationScrollbarPadding(tooltip);
-    positionConversationTokenTooltip(line, tooltip);
-    tooltip.style.visibility = "visible";
   }
 
   function appendConversationTooltipRow(

@@ -13,5 +13,5 @@ if [[ ! -d "node_modules" ]]; then
   fi
 fi
 
-echo "Starting Codex Quota Injector development version..."
+echo "Starting Codex Quota Direct development version..."
 exec npm run launch

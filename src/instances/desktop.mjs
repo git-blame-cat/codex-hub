@@ -1,0 +1,29 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { homedir } from "node:os";
+import { inspectCodexShutdownReadiness } from "../lifecycle-shutdown-gate.mjs";
+import * as mac from "./mac.mjs";
+import * as windows from "./windows.mjs";
+
+const desktop = process.platform === "win32" ? windows : mac;
+export const { identity, listeners, officialProcess, inspect, focus } = desktop;
+
+export async function startDesktop(executable, profile, port, env) {
+  if ((await listeners(port)).length) throw new Error("调试端口已占用，未启动第二个实例");
+  const args = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=" + port];
+  if (profile.desktop) args.push("--user-data-dir=" + profile.desktop);
+  const child = spawn(executable, args, { env, cwd: profile.desktop ? profile.home : homedir(), detached: true, stdio: "ignore" });
+  await once(child, "spawn");
+  child.unref();
+  const item = await identity(child.pid);
+  if (!item) throw new Error("未确认新桌面归属");
+  const entry = { id: profile.id, executable, port, pid: child.pid, started: item.started };
+  if (!await inspect(profile, entry)) throw new Error("桌面目录与预期不一致");
+  return { entry, child };
+}
+
+export async function quitIdle(profile, entry, threadId) {
+  const state = await inspectCodexShutdownReadiness({ codexHome: profile.home, sqliteHome: profile.sqlite, threadId });
+  if (!state.ready) throw new Error("已有回合或历史仍在落盘，请稍后再试");
+  await desktop.requestQuit(profile, entry);
+}

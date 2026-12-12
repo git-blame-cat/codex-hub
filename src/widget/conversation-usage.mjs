@@ -18,7 +18,11 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
       footer.style.cssText = "display:block;width:100%;margin-top:2px";
     }
     if (footer.parentElement !== host || footer !== host.lastElementChild) host.append(footer);
-    if (line.parentElement !== footer) footer.append(line);
+    if (line.parentElement !== footer) {
+      const previous = line.parentElement;
+      footer.append(line);
+      if (previous?.matches("[data-codex-token-usage-footer]:empty")) previous.remove();
+    }
   }
 
   function renderConversationTokenUsage() {
@@ -57,8 +61,13 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
       Number(Boolean(left?.isSubagentSummary)) - Number(Boolean(right?.isSubagentSummary)) ||
       Number(left?.updatedAt) - Number(right?.updatedAt)));
     if (state.conversationDomDirty) {
-      state.conversationTurnNodes = new Map([...document.querySelectorAll("[data-content-search-turn-key]")]
-        .map((node) => [node.getAttribute("data-content-search-turn-key"), node]));
+      // 虚拟列表用外层回合计量高度，正文里的搜索片段不能作为统计行的宿主。
+      const turns = new Map();
+      for (const node of document.querySelectorAll(conversationTurnSelector)) {
+        const key = node.dataset.turnKey || node.dataset.contentSearchTurnKey;
+        if (key && (!turns.has(key) || node.dataset.turnKey)) turns.set(key, node);
+      }
+      state.conversationTurnNodes = turns;
       state.conversationDomDirty = false;
     }
     const turnNodes = state.conversationTurnNodes;
@@ -70,7 +79,10 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
       const turnNode = turnNodes.get(hostTurnId);
       if (!turnId || !turnNode) continue;
       visibleTurnIds.add(turnId);
-      const host = turnNode.firstElementChild ?? turnNode;
+      // 旧版只有一层回答容器。新版回合可能依次包含提问、回答和附件。
+      const wrapper = turnNode.matches("article, .contents") && !turnNode.dataset.turnKey
+        ? turnNode.firstElementChild : null;
+      const host = wrapper && !wrapper.matches("[data-codex-token-usage-footer]") ? wrapper : turnNode;
       let line = state.conversationUsageLines.get(turnId);
       if (!line?.isConnected) {
         line = [...turnNode.querySelectorAll("[data-codex-token-usage]")]
@@ -106,22 +118,17 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
       line.__codexTokenUsage = usage;
       line.style.marginLeft = "0";
       const subagentLabel = conversationSubagentLabel(usage);
-      const hasUsage = Number(usage.totalTokens) > 0;
-      if (!hasUsage) {
-        const statusText = usage.completed
-          ? "本轮未获取到 Token 数据 · 价格无法计算"
-          : "等待 Token 数据 · 价格待计算";
-        const summary = subagentLabel ? `${subagentLabel} · ${statusText}` : statusText;
-        if (line.textContent !== summary) line.textContent = summary;
-        line.removeAttribute("title");
-        if (line.getAttribute("aria-label") !== summary) line.setAttribute("aria-label", summary);
-        continue;
-      }
       const networkLatency = selectNetworkLatency(usage, state.data.network);
       const summary = usageSummaryText(usage, networkLatency, subagentLabel);
       if (line.textContent !== summary) line.textContent = summary;
       line.removeAttribute("title");
-      const accessibilitySummary = `${summary}；缓存写入 ${formatTokenCount(usage.cacheWriteInputTokens)}；推理输出 ${formatTokenCount(usage.reasoningOutputTokens)}`;
+      const accessibilitySummary = [
+        summary,
+        usage.cacheWriteInputTokens > 0
+          ? `${cacheWriteLabel(usage.cost)} ${formatTokenCount(usage.cacheWriteInputTokens)}`
+          : "",
+        usage.reasoningOutputTokens > 0 ? `推理输出 ${formatTokenCount(usage.reasoningOutputTokens)}` : "",
+      ].filter(Boolean).join(" · ");
       if (line.getAttribute("aria-label") !== accessibilitySummary) {
         line.setAttribute("aria-label", accessibilitySummary);
       }
@@ -140,6 +147,10 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
     }
   }
 
+  function cacheWriteLabel(cost) {
+    return cost?.provider === "openai" ? "30 分钟缓存写入" : "缓存写入";
+  }
+
   function conversationSubagentLabel(usage) {
     if (!usage?.isSubagent) return "";
     const nickname = String(usage.agentNickname ?? "").trim();
@@ -152,8 +163,9 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
 
   function mutationTouchesConversation(mutations) {
     return mutations.some((mutation) => {
-      if (mutation.type === "attributes" &&
-        mutation.attributeName === "data-content-search-turn-key") return true;
+      if (mutation.type === "attributes") {
+        return mutation.attributeName === "data-content-search-turn-key" || mutation.attributeName === "data-turn-key";
+      }
       const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes]
         .filter((node) => node.nodeType === Node.ELEMENT_NODE);
       if (changedNodes.length > 0 && changedNodes.every((node) =>
@@ -164,8 +176,12 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
       if (target?.closest?.("[data-codex-token-usage], [data-codex-token-usage-footer]")) return false;
       const turnTarget = target?.closest?.(conversationTurnSelector);
       if (turnTarget) {
-        const turnId = turnTarget.getAttribute("data-content-search-turn-key");
-        return !state.conversationUsageLines.get(turnId)?.isConnected;
+        const turnId = turnTarget.dataset.turnKey || turnTarget.dataset.contentSearchTurnKey;
+        const footer = state.conversationUsageLines.get(turnId)?.parentElement;
+        if (footer?.isConnected && footer.parentElement === target && footer.nextElementSibling) {
+          scheduleConversationTokenUsageRender();
+        }
+        return !footer?.isConnected;
       }
       return changedNodes.some((node) =>
         node.matches?.(conversationTurnSelector) ||
@@ -173,7 +189,7 @@ function createConversationUsage({ usageSummaryText, selectNetworkLatency, MAX_C
     });
   }
 
-  return { scheduleConversationTokenUsageRender, conversationSubagentLabel, mutationTouchesConversation };
+  return { scheduleConversationTokenUsageRender, conversationSubagentLabel, cacheWriteLabel, mutationTouchesConversation };
 }
 
 export { createConversationUsage };

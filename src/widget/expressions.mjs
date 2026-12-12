@@ -43,12 +43,12 @@ function widgetTokenUsageDeltaUpdateExpressionJson(serializedDelta, revision = n
   return `window.__codexQuotaWidget?.updateTokenUsageDelta(${String(serializedDelta)}${revisionArgument})`;
 }
 
-function widgetDrainActionsExpression() {
-  return "window.__codexQuotaWidget?.drainActions?.() ?? []";
+function widgetClaimActionExpression() {
+  return "window.__codexQuotaWidget?.claim?.() ?? null";
 }
 
 function serializeWidgetFeatures() {
   return `{${Object.entries(WIDGET_FEATURES).map(([name, factory]) => `${JSON.stringify(name)}:(${factory.toString()})`).join(",")}}`;
 }
 
-export { widgetInstallExpression, widgetRuntimeVersionExpression, widgetUpdateExpression, widgetUpdateExpressionJson, widgetTokenUsageUpdateExpressionJson, widgetExtraModelsUpdateExpressionJson, widgetNetworkUpdateExpressionJson, widgetTokenUsageDeltaUpdateExpressionJson, widgetDrainActionsExpression };
+export { widgetInstallExpression, widgetRuntimeVersionExpression, widgetUpdateExpression, widgetUpdateExpressionJson, widgetTokenUsageUpdateExpressionJson, widgetExtraModelsUpdateExpressionJson, widgetNetworkUpdateExpressionJson, widgetTokenUsageDeltaUpdateExpressionJson, widgetClaimActionExpression };

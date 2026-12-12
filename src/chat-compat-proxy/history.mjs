@@ -58,7 +58,10 @@ function createToolCallHistory() {
             ? response.output.filter((item) => ["function_call", "custom_tool_call"].includes(item?.type) && text(item.call_id))
             : [];
           if (!text(response?.id)) return;
-          records.set(key(response.id), { calls, tools });
+          const id = key(response.id);
+          // 不同会话出现相同响应 ID 时，拒绝依靠缓存猜测所属调用。
+          records.set(id, records.has(id) || new Set(calls.map(call => call.call_id)).size !== calls.length
+            ? null : { calls, tools });
           while (records.size > MAX_CACHED_RESPONSES) records.delete(records.keys().next().value);
         },
       };

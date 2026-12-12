@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { watch } from "node:fs";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readLogin } from "./accounts/login.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AccountStore } from "./account-store.mjs";
@@ -9,22 +9,20 @@ import { CLIENT_ID, AUTH_ENDPOINT, OAUTH_CALLBACK_PORT, OAUTH_TIMEOUT_MS, SUBSCR
 import { fetchQuota, fetchSubscription, normalizeUsageWindow, parseAccountCheck } from "./account-manager/api.mjs";
 import { refreshTokens, jwtExpiration, sameTokens, isPermanentRefreshError, createSessionExpiredError, createTemporaryTokenExpiredError, createOAuthCancelledError, ensureFreshTokens, refreshStoredTokens, decodeJwt } from "./account-manager/tokens.mjs";
 import { exchangeAuthorizationCode, waitForOAuthCallback, listen, closeServer, openExternal, base64Url } from "./account-manager/oauth.mjs";
-import { writeOfficialCredentials, matchOfficialAccount, clearOfficialCredentials } from "./account-manager/credentials.mjs";
-import { toPublicAccount, upsertOAuthTokens, upsertApiKey } from "./account-manager/accounts.mjs";
+import { writeOfficialCredentials, matchOfficialAccount } from "./account-manager/credentials.mjs";
+import { hasUsableCredentials, toPublicAccount, upsertOAuthTokens, upsertApiKey } from "./account-manager/accounts.mjs";
 import { transferAccounts } from "./account-manager/transfer.mjs";
 import { parseCredentialInput, parseTokenInput } from "./account-manager/credential-input.mjs";
 
-const CURRENT_AUTH_RECOVERY = Symbol("currentAuthRecovery");
+
 
 export class AccountManager {
   constructor({ store = new AccountStore(), codexHome = resolveCodexHome(),
-    oauth = {}, exportDirectory = join(homedir(), "Downloads"),
-    syncOfficialKeychain = process.platform === "darwin" } = {}) {
+    oauth = {}, exportDirectory = join(homedir(), "Downloads") } = {}) {
     this.store = store;
     this.codexHome = codexHome;
     this.oauth = { callbackPort: OAUTH_CALLBACK_PORT, timeoutMs: OAUTH_TIMEOUT_MS, openExternal, ...oauth };
     this.exportDirectory = exportDirectory;
-    this.syncOfficialKeychain = syncOfficialKeychain;
     this.operation = null;
     this.oauthPromise = null;
     this.oauthAbortController = null;
@@ -38,7 +36,6 @@ export class AccountManager {
 
   async initialize() {
     await this.store.initialize();
-    await this.#importOfficialAccountIfStoreEmpty();
     await this.syncCurrentAccountFromOfficialCredentials();
     return this.getViewModel();
   }
@@ -110,80 +107,13 @@ export class AccountManager {
     };
   }
 
-  async getCurrentModelCatalogAccount() {
-    await this.syncCurrentAccountFromOfficialCredentials();
-    const accountId = this.store.index.currentAccountId;
-    const account = accountId ? this.store.get(accountId) : null;
-    if (["transferred", "needsReauth"].includes(account?.authStatus)) return null;
-    if (account?.authMode === "apiKey" && account.openaiApiKey) return account;
-    return account?.authMode === "oauth" && account.tokens?.accessToken ? account : null;
-  }
-
-  async refreshAll({ forceSubscription = false, recoverCurrentSession = false } = {}) {
-    await this.syncCurrentAccountFromOfficialCredentials();
-    const currentAccountId = this.store.index.currentAccountId;
-    const accounts = this.store.list().filter((account) =>
-      account.authMode === "oauth" && account.authStatus !== "transferred"
-    );
-    const results = await Promise.allSettled(
-      accounts.map((account) => this.refreshAccount(account.id, {
-        forceSubscription,
-        recoverCurrentSession,
-      })),
-    );
-    let authenticationRecovery = results
-      .find((result) => result.status === "fulfilled" && result.value?.[CURRENT_AUTH_RECOVERY])
-      ?.value?.[CURRENT_AUTH_RECOVERY] ?? null;
-    const currentResult = results[accounts.findIndex((account) => account.id === currentAccountId)];
-    if (recoverCurrentSession && !authenticationRecovery &&
-      currentResult?.status === "rejected" &&
-      this.store.get(currentAccountId)?.authStatus === "needsReauth") {
-      const successfulAccountIds = new Set(results.flatMap((result, index) =>
-        result.status === "fulfilled" ? [accounts[index].id] : []));
-      authenticationRecovery = await this.#recoverInvalidCurrentAccount(
-        currentAccountId,
-        successfulAccountIds,
-      );
-    }
-    return { viewModel: this.getViewModel(), results, authenticationRecovery };
-  }
-
-  async refreshAllWithOperation() {
-    return this.#withOperation("正在刷新全部账号…", async () => {
-      const { results, authenticationRecovery } = await this.refreshAll({
-        forceSubscription: true,
-        recoverCurrentSession: true,
-      });
-      if (authenticationRecovery) {
-        return {
-          message: authenticationRecovery.message,
-          authenticationRecovery,
-        };
-      }
-      const failures = results.filter((result) => result.status === "rejected");
-      if (failures.length > 0) {
-        const messages = [...new Set(failures
-          .map((result) => result.reason?.message)
-          .filter(Boolean))];
-        throw new Error(
-          `${failures.length} 个账号刷新失败${messages.length > 0 ? `：${messages.join("；")}` : ""}`,
-        );
-      }
-      return "全部账号已刷新";
-    });
-  }
-
-  async refreshAccount(accountId, {
-    forceSubscription = false,
-    recoverCurrentSession = false,
-  } = {}) {
-    return this.#withAccountLock(
-      accountId,
-      () => this.#refreshAccountOnce(accountId, {
-        forceSubscription,
-        recoverCurrentSession,
-      }),
-    );
+  async refreshAccount(accountId, { forceSubscription = false } = {}) {
+    this.queries ??= new Map();
+    if (this.queries.has(accountId)) return this.queries.get(accountId);
+    const task = this.#withAccountLock(accountId, () => this.#refreshAccountOnce(accountId, { forceSubscription }))
+      .finally(() => this.queries.delete(accountId));
+    this.queries.set(accountId, task);
+    return task;
   }
 
   async withWakeupAccount(accountId, callback) {
@@ -194,7 +124,7 @@ export class AccountManager {
         await this.syncCurrentAccountFromOfficialCredentials();
         let account = this.store.get(accountId);
         if (!account || account.authMode !== "oauth") throw new Error("仅支持已保存的 OAuth 账号");
-        if (account.authStatus !== "active") {
+        if (account.renewalPending || account.authStatus !== "active") {
           throw new Error(account.authStatus === "transferred"
             ? "账号已转出，请先恢复"
             : "登录凭据不可用于账号唤醒，请重新授权");
@@ -279,8 +209,14 @@ export class AccountManager {
       if (transfer?.mode === "temporary" && apiKeys.length > 0) {
         throw new Error("临时迁移不支持 API Key");
       }
+      await this.syncCurrentAccountFromOfficialCredentials();
       const imported = [];
       for (const candidate of candidates) {
+        const owner = candidate.refreshToken && this.store.list().find(a =>
+          a.authMode === "oauth" && a.tokens.refreshToken === candidate.refreshToken);
+        if (owner && (!candidate.accessToken || transfer?.mode === "handoff")) {
+          throw new Error("本机已保存该续期凭据，请使用现有账号或重新授权");
+        }
         let tokens = candidate;
         let options = {};
         if (transfer?.mode === "handoff") {
@@ -290,7 +226,7 @@ export class AccountManager {
             ...await refreshTokens(candidate.refreshToken, candidate.idToken),
           };
         } else if (transfer?.mode === "temporary") {
-          if (candidate.refreshToken) throw new Error("临时迁移文件不能包含 refresh token");
+          if (candidate.refreshToken) throw new Error("临时迁移数据不能包含 refresh token");
           const temporaryExpiresAt = candidate.temporaryExpiresAt ??
             jwtExpiration(candidate.accessToken);
           if (!temporaryExpiresAt || temporaryExpiresAt <= Math.floor(Date.now() / 1000)) {
@@ -317,17 +253,14 @@ export class AccountManager {
     });
   }
 
-  async exportAccounts({ mode, accountIds } = {}) {
-    const operationText = mode === "handoff" ? "正在完整转移账号…" : "正在生成临时迁移…";
-    return this.#withOperation(operationText, () => transferAccounts({ mode, accountIds }, {
+  async exportAccounts({ mode, accountIds, currentAccountId }, destination) {
+    const operationText = destination === "clipboard" ? "正在复制迁移 JSON…" : "正在保存迁移文件…";
+    return this.#withOperation(operationText, () => transferAccounts({ mode, accountIds, currentAccountId, destination }, {
       store: this.store,
-      codexHome: this.codexHome,
       exportDirectory: this.exportDirectory,
-      syncOfficialKeychain: this.syncOfficialKeychain,
       syncCurrentAccountFromOfficialCredentials: () => this.syncCurrentAccountFromOfficialCredentials(),
       withAccountLock: (id, callback) => this.#withAccountLock(id, callback),
       refreshStoredTokens: account => this.#refreshStoredTokens(account),
-      ensureFreshTokens: (account, options) => this.#ensureFreshTokens(account, options),
     }));
   }
 
@@ -379,18 +312,14 @@ export class AccountManager {
 
   async importLocalAccount() {
     return this.#withOperation("正在读取本机 Codex 登录…", async () => {
-      const raw = JSON.parse(await readFile(join(this.codexHome, "auth.json"), "utf8"));
+      const raw = await readLogin(this.codexHome, this.backend);
+      if (!raw) throw new Error("官方客户端尚未登录");
       if (typeof raw.OPENAI_API_KEY === "string" && raw.OPENAI_API_KEY.trim()) {
         await this.addApiKey(raw.OPENAI_API_KEY, "Local API Key");
         return "已导入本机 API Key";
       }
-      const candidates = parseTokenInput(JSON.stringify(raw));
-      if (candidates.length === 0) throw new Error("本机 auth.json 中没有可导入凭据");
-      const candidate = candidates[0];
-      const tokens = candidate.refreshToken && !candidate.accessToken
-        ? { ...candidate, ...await refreshTokens(candidate.refreshToken, candidate.idToken) }
-        : candidate;
-      const account = await this.#upsertOAuthTokens(tokens);
+      const { account } = await this.syncCurrentAccountFromOfficialCredentials();
+      if (!account) throw new Error("无法确认官方当前账号，请先在客户端完成登录");
       await this.refreshAccount(account.id, { forceSubscription: true });
       return "已导入本机账号";
     });
@@ -403,7 +332,7 @@ export class AccountManager {
     });
   }
 
-  async switchAccount(accountId) {
+  async switchAccount(accountId, restart) {
     return this.#withOperation("正在切换账号…", async () => {
       await this.syncCurrentAccountFromOfficialCredentials();
       if (accountId === this.store.index.currentAccountId) {
@@ -437,10 +366,19 @@ export class AccountManager {
         }
         throw error;
       }
-      await writeOfficialCredentials(this.codexHome, account, {
-        syncKeychain: this.syncOfficialKeychain,
+      if (this.backend !== "file") throw new Error("请在官方客户端切换此凭据后端的账号");
+      const leaving = this.store.index.currentAccountId;
+      // 先确认目标凭据可用，再请求退出指定桌面。退出后重新读取原账号最后一次续期。
+      await restart(async () => {
+        await this.syncCurrentAccountFromOfficialCredentials();
+        const latest = this.store.get(account.id);
+        if (this.store.index.currentAccountId !== leaving || !hasUsableCredentials(latest) ||
+            latest.authStatus !== account.authStatus || latest.tokenGeneration !== account.tokenGeneration) {
+          throw new Error("交接期间账号发生变化，未覆盖官方凭据");
+        }
+        await writeOfficialCredentials(this.codexHome, latest);
+        await this.store.setCurrent(latest.id);
       });
-      await this.store.setCurrent(account.id);
       return `已切换到 ${account.email}`;
     });
   }
@@ -465,11 +403,11 @@ export class AccountManager {
     clearTimeout(this.operationClearTimer);
     this.operationClearTimer = setTimeout(() => {
       this.operationClearTimer = null;
-      if (this.operation === current) this.operation = null;
+      if (this.operation === current) { this.operation = null; this.onChange?.(); }
     }, ms);
   }
 
-  async #refreshAccountOnce(accountId, { forceSubscription, recoverCurrentSession }) {
+  async #refreshAccountOnce(accountId, { forceSubscription }) {
     let account = this.store.get(accountId);
     if (!account) throw new Error(`账号不存在: ${accountId}`);
     if (account.authStatus === "transferred") {
@@ -490,7 +428,6 @@ export class AccountManager {
       if (!isCurrent) account = await this.#ensureFreshTokens(account);
 
       let quota;
-      let authenticationRecovery = null;
       try {
         quota = await fetchQuota(account);
       } catch (error) {
@@ -508,20 +445,10 @@ export class AccountManager {
           const previousAccessToken = account.tokens.accessToken;
           await this.syncCurrentAccountFromOfficialCredentials();
           const synced = this.store.get(accountId);
-          if (synced && synced.tokens.accessToken !== previousAccessToken) {
+          if (synced && synced.id === this.store.index.currentAccountId && synced.tokens.accessToken !== previousAccessToken) {
             account = synced;
           } else {
-            if (!recoverCurrentSession) {
-              throw new Error(`${account.email} 的 Codex 登录尚未完成 Token 续期`);
-            }
-            account = await this.#refreshCurrentOfficialCredentials(account);
-            authenticationRecovery = {
-              kind: "refreshed",
-              failedAccountId: null,
-              accountId: account.id,
-              message: `已恢复 ${account.email} 的登录会话`,
-              restartRequired: true,
-            };
+            throw createSessionExpiredError(account);
           }
           try {
             quota = await fetchQuota(account);
@@ -560,14 +487,14 @@ export class AccountManager {
           console.error(`[subscription] ${account.email}: ${error.message}`);
         }
       }
-      const updated = await this.store.update(accountId, updates);
-      if (authenticationRecovery) {
-        Object.defineProperty(updated, CURRENT_AUTH_RECOVERY, {
-          value: authenticationRecovery,
-        });
-      }
-      return updated;
+      const latest = this.store.get(accountId);
+      if (latest?.tokenGeneration !== account.tokenGeneration || latest.authStatus !== account.authStatus ||
+        isCurrent !== (this.store.index.currentAccountId === accountId)) return latest;
+      return this.store.update(accountId, updates);
     } catch (error) {
+      const latest = this.store.get(accountId);
+      if (latest?.tokenGeneration !== account.tokenGeneration || latest.authStatus !== account.authStatus ||
+        isCurrent !== (this.store.index.currentAccountId === accountId)) throw error;
       const updates = {};
       if (isPermanentRefreshError(error)) {
         updates.authStatus = "needsReauth";
@@ -588,113 +515,21 @@ export class AccountManager {
     return refreshStoredTokens(this.store, account);
   }
 
-  async #refreshCurrentOfficialCredentials(account) {
-    if (!account.tokens.refreshToken) {
-      const error = new Error(`${account.email} 的登录已过期，需要重新添加或授权`);
-      error.code = "refresh_token_missing";
-      throw error;
-    }
-    const tokens = await refreshTokens(account.tokens.refreshToken, account.tokens.idToken);
-    const refreshed = { ...account, tokens };
-    await writeOfficialCredentials(this.codexHome, refreshed, {
-      syncKeychain: this.syncOfficialKeychain,
-      strictKeychain: this.syncOfficialKeychain,
-    });
-    return this.store.update(account.id, (latest) => ({
-      tokens,
-      authStatus: "active",
-      tokenGeneration: (latest.tokenGeneration ?? 0) + 1,
-    }));
-  }
-
-  async #recoverInvalidCurrentAccount(accountId, successfulAccountIds) {
-    if (!accountId || this.store.index.currentAccountId !== accountId ||
-      this.store.get(accountId)?.authStatus !== "needsReauth") return null;
-
-    const fallback = this.store.list().find((account) => {
-      if (account.id === accountId || !["active", "temporary"].includes(account.authStatus)) {
-        return false;
-      }
-      if (account.authMode === "apiKey") return Boolean(account.openaiApiKey);
-      return Boolean(account.tokens.accessToken) && successfulAccountIds.has(account.id);
-    }) ?? null;
-
-    if (fallback) {
-      if (fallback.authMode === "apiKey" && this.syncOfficialKeychain) {
-        await clearOfficialCredentials(this.codexHome, { syncKeychain: true });
-      }
-      await writeOfficialCredentials(this.codexHome, fallback, {
-        syncKeychain: this.syncOfficialKeychain,
-        strictKeychain: this.syncOfficialKeychain,
-      });
-      await this.store.setCurrent(fallback.id);
-      return {
-        kind: "switched",
-        failedAccountId: accountId,
-        accountId: fallback.id,
-        message: `当前登录已失效，已自动切换到 ${fallback.email}`,
-        restartRequired: true,
-      };
-    }
-
-    return {
-      kind: "login",
-      failedAccountId: accountId,
-      accountId: null,
-      message: "所有已保存登录均已失效，正在打开 Codex 官方登录",
-      restartRequired: true,
-    };
-  }
-
-  async #importOfficialAccountIfStoreEmpty() {
-    if (this.store.list().length > 0) return;
-
-    let credentials;
-    try {
-      credentials = JSON.parse(await readFile(join(this.codexHome, "auth.json"), "utf8"));
-    } catch {
-      return;
-    }
-
-    try {
-      const apiKey = typeof credentials.OPENAI_API_KEY === "string"
-        ? credentials.OPENAI_API_KEY.trim()
-        : "";
-      let account;
-      if (apiKey) {
-        account = await this.store.upsert({
-          id: `apikey_${sha256(apiKey).slice(0, 32)}`,
-          email: "Local API Key",
-          authMode: "apiKey",
-          openaiApiKey: apiKey,
-          planType: "API_KEY",
-          tokens: {},
-        });
-      } else {
-        const candidates = parseTokenInput(JSON.stringify(credentials));
-        if (candidates.length === 0) return;
-        const candidate = candidates[0];
-        const tokens = candidate.refreshToken && !candidate.accessToken
-          ? { ...candidate, ...await refreshTokens(candidate.refreshToken, candidate.idToken) }
-          : candidate;
-        account = await this.#upsertOAuthTokens(tokens);
-      }
-
-      await this.store.setCurrent(account.id);
-      console.log(`[accounts] 已从 Codex 当前登录导入账号: ${account.email}`);
-    } catch (error) {
-      console.error(`[accounts] Codex 当前登录导入失败: ${error.message}`);
-    }
-  }
-
   async #syncCurrentAccountFromOfficialCredentialsOnce() {
-    let credentials;
-    try {
-      credentials = JSON.parse(await readFile(join(this.codexHome, "auth.json"), "utf8"));
-    } catch {
-      return { changed: false, account: null };
+    await this.beforeSync?.();
+    const credentials = await readLogin(this.codexHome, this.backend);
+    const previous = this.store.index.currentAccountId;
+    // 仅识别由本机切换写入的临时访问凭据，不把其他个人令牌当作 OAuth 登录导入。
+    const temporary = credentials?.personal_access_token && this.store.get(previous);
+    const temporaryLogin = temporary?.authStatus === "temporary" &&
+      temporary.tokens.accessToken === credentials.personal_access_token;
+    if (!credentials?.tokens?.access_token && !temporaryLogin && !credentials?.OPENAI_API_KEY) {
+      if (previous) {
+        await this.store.update(previous, { tokenGeneration: this.store.get(previous).tokenGeneration + 1, authStatus: "needsReauth", quotaError: "官方已退出登录" });
+        await this.store.setCurrent(null);
+      }
+      return { changed: !!previous, account: null };
     }
-
     const accounts = this.store.list();
     const matched = matchOfficialAccount(credentials, accounts);
     if (matched === undefined) return { changed: false, account: null };
@@ -716,10 +551,7 @@ export class AccountManager {
       }
     }
     if (apiKey) {
-      if (!account) {
-        account = await this.#upsertApiKey(apiKey, "Local API Key");
-        credentialsChanged = true;
-      }
+      // 只匹配用户主动添加的 API 账号，不自动导入。
     } else {
       if (candidate?.accessToken) {
         if (!account && candidate.accountId) {
@@ -733,7 +565,8 @@ export class AccountManager {
         const nextTokens = {
           idToken: candidate.idToken || account?.tokens.idToken || "",
           accessToken: candidate.accessToken,
-          refreshToken: candidate.refreshToken ?? account?.tokens.refreshToken ?? null,
+          refreshToken: account?.authStatus === "temporary" && !candidate.refreshToken
+            ? null : candidate.refreshToken ?? account?.tokens.refreshToken ?? null,
           accountId: candidate.accountId,
         };
         if (
@@ -751,13 +584,14 @@ export class AccountManager {
 
     const currentAccountId = account?.id ?? null;
     const currentChanged = currentAccountId !== this.store.index.currentAccountId;
-    if (currentChanged) await this.store.setCurrent(currentAccountId);
+    if (currentChanged) {
+      if (previous && this.store.get(previous)?.authStatus === "active") {
+        await this.store.update(previous, { tokenGeneration: this.store.get(previous).tokenGeneration + 1, authStatus: "needsReauth", quotaError: "外部切换后需重新确认凭据" });
+      }
+      await this.store.setCurrent(currentAccountId);
+    }
     if (credentialsChanged || currentChanged) {
-      console.log(
-        account
-          ? `[accounts] 已同步 Codex 当前账号凭证: ${account.email}`
-          : "[accounts] Codex 当前登录未在账号库中，已清除当前账号标记",
-      );
+      this.onChange?.();
     }
     return { changed: credentialsChanged || currentChanged, account };
   }
@@ -848,6 +682,7 @@ export class AccountManager {
 
   #setOperation(state, message, extra = {}) {
     this.operation = { state, message, updatedAt: Date.now(), ...extra };
+    this.onChange?.();
   }
 }
 
@@ -857,4 +692,4 @@ export { fetchQuota, fetchSubscription } from "./account-manager/api.mjs";
 
 export { refreshTokens } from "./account-manager/tokens.mjs";
 
-export { writeOfficialCredentials, clearOfficialCredentials } from "./account-manager/credentials.mjs";
+export { writeOfficialCredentials } from "./account-manager/credentials.mjs";

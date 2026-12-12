@@ -23,10 +23,10 @@ function parseCredentialInput(rawInput) {
   let transfer = null;
   if (value?.kind === TRANSFER_KIND) {
     if (value.version !== TRANSFER_VERSION) {
-      throw new Error(`不支持的账号迁移文件版本 ${value.version ?? "unknown"}`);
+      throw new Error(`不支持的账号迁移数据版本 ${value.version ?? "unknown"}`);
     }
-    if (!TRANSFER_MODES.has(value.mode)) throw new Error("账号迁移文件模式无效");
-    if (!Array.isArray(value.accounts)) throw new Error("账号迁移文件缺少账号列表");
+    if (!TRANSFER_MODES.has(value.mode)) throw new Error("账号迁移数据模式无效");
+    if (!Array.isArray(value.accounts)) throw new Error("账号迁移数据缺少账号列表");
     transfer = { mode: value.mode, exportedAt: value.exportedAt ?? null };
   }
   const items = Array.isArray(value)

@@ -1,5 +1,13 @@
 # 测试报告归档
 
+2026-12-12，macOS arm64 桌面构建 38863 [无 Relay 桌面交接与原生分叉验证](macos-native/2026-12-12-native-fork-isolation.md)。本机模拟服务下，混合实例两次分叉均发往默认平台，A 专用实例三次均留在 A。选模通过，工具仅在临时放宽权限后通过。
+
+2026-12-12，macOS arm64 官方 CLI 0.177.1 [无 Relay 空白会话交接定向验证](macos-native/2026-12-12-provider-handoff.md)。指定顺序交接 6/6，普通分叉复现父会话标记发往默认模拟端点。未做桌面或真实供应商验收。
+
+2026-12-12，0.1.350 / Widget 211 在 macOS arm64 完成[新版侧栏和回合统计定向验证](macos-native/2026-12-12-widget-targeted.md)，首次 7/10，旧版对照 0/3，修正过期断言后复测 3/3，最终 **10/10**。
+
+2026-12-12，0.1.350 在 macOS arm64 完成[模型计价定向验证](macos-native/2026-12-12-pricing-targeted.md)，计价、历史重算和模拟唤醒 **24/24** 通过。
+
 2026-11-21，0.1.349 修复 macOS 并发开发日志窗口归属竞态：保留远端 Node 22.23.1 **763 通过、1 失败、2 跳过**及打包 skipped；旧实现压力复现第 2 轮失败，修复后 Node 26 与 Node 22.23.1 定向均为 **7/7**，Node 26 压力验证 **500/500** 通过。远端恢复待新 CI 确认。[macOS 开发日志窗口归属竞态修复](macos-native/2026-11-21-dev-console-owner-race.md)
 
 2026-11-21，0.1.348 在 Windows 原生完成 Session 过期自动恢复定向验证：相关自动化 **28/28**、实机故障注入 **1/1** 通过；官方浏览器登录成功后才启动桌面，原账号列表已恢复。[Windows Session 恢复验证记录](windows-native/2026-11-21-session-expiry-recovery.md)

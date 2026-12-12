@@ -1,20 +1,17 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { defaultAccountDataDir } from "./platform.mjs";
 
-const STORE_VERSION = 3;
+const STORE_VERSION = 4;
 const ENCRYPTION_ALGORITHM = "AES-256-GCM";
 
 export class AccountStore {
   constructor({
     dataDir = defaultAccountDataDir(),
-    cockpitDir = join(homedir(), ".antigravity_cockpit"),
   } = {}) {
     this.dataDir = dataDir;
-    this.cockpitDir = cockpitDir;
     this.indexPath = join(dataDir, "accounts.json");
     this.accountsDir = join(dataDir, "accounts");
     this.keyPath = join(dataDir, "account-storage.key");
@@ -26,10 +23,7 @@ export class AccountStore {
 
   async initialize() {
     await mkdir(this.accountsDir, { recursive: true, mode: 0o700 });
-    const loaded = await this.#loadOwnData();
-    if (!loaded) {
-      await this.#importCockpitData();
-    }
+    await this.#loadOwnData();
     return this.snapshot();
   }
 
@@ -189,63 +183,6 @@ export class AccountStore {
     return true;
   }
 
-  async #importCockpitData() {
-    const cockpitIndexPath = join(this.cockpitDir, "codex_accounts.json");
-    const cockpitIndex = await readJson(cockpitIndexPath);
-    if (!cockpitIndex || !Array.isArray(cockpitIndex.accounts)) return false;
-
-    let cockpitKey = null;
-    try {
-      cockpitKey = decodeKey(await readFile(join(this.cockpitDir, "secure-account-storage.key"), "utf8"));
-    } catch {
-      // Legacy Cockpit account files can be plaintext.
-    }
-
-    let imported = 0;
-    for (const summary of cockpitIndex.accounts) {
-      const path = join(this.cockpitDir, "codex_accounts", `${safeFileId(summary.id)}.json`);
-      try {
-        const content = await readFile(path, "utf8");
-        const raw = parseCompatibleAccountFile(content, cockpitKey);
-        const account = normalizeAccount({
-          ...raw,
-          id: raw.id ?? summary.id,
-          email: raw.email ?? summary.email,
-          authMode: normalizeAuthMode(raw.auth_mode ?? raw.authMode),
-          openaiApiKey: raw.openai_api_key ?? raw.openaiApiKey,
-          apiBaseUrl: raw.api_base_url ?? raw.apiBaseUrl,
-          accountId: raw.account_id ?? raw.accountId,
-          organizationId: raw.organization_id ?? raw.organizationId,
-          planType: raw.plan_type ?? raw.planType ?? summary.plan_type,
-          subscriptionActiveUntil:
-            raw.subscription_active_until ??
-            raw.subscriptionActiveUntil ??
-            summary.subscription_active_until,
-          quota: normalizeQuota(raw.quota),
-          quotaUpdatedAt: raw.usage_updated_at ?? raw.quotaUpdatedAt,
-          createdAt: raw.created_at ?? raw.createdAt ?? summary.created_at,
-          lastUsed: raw.last_used ?? raw.lastUsed ?? summary.last_used,
-          tokenGeneration: raw.token_generation ?? raw.tokenGeneration ?? 0,
-        });
-        await this.#writeAccount(account);
-        this.accounts.set(account.id, account);
-        imported += 1;
-      } catch (error) {
-        console.error(`[accounts] Cockpit 账号 ${summary.id} 导入失败: ${error.message}`);
-      }
-    }
-
-    if (imported > 0) {
-      this.index.currentAccountId = this.accounts.has(cockpitIndex.current_account_id)
-        ? cockpitIndex.current_account_id
-        : null;
-      await this.#writeIndex();
-      console.log(`[accounts] 已从 Cockpit 独立迁移 ${imported} 个账号`);
-      return true;
-    }
-    return false;
-  }
-
   async #writeAccount(account) {
     const key = await this.#readOrCreateKey();
     const content = encryptAccountFile(account, key);
@@ -334,13 +271,6 @@ export function decryptAccountFile(content, key) {
   );
 }
 
-function parseCompatibleAccountFile(content, key) {
-  const value = JSON.parse(content);
-  if (value?.algorithm !== ENCRYPTION_ALGORITHM) return value;
-  if (!key) throw new Error("缺少 Cockpit 账号解密密钥");
-  return decryptAccountFile(content, key);
-}
-
 function normalizeAccount(raw) {
   const id = String(raw.id ?? "").trim();
   if (!id) throw new Error("账号缺少 id");
@@ -377,6 +307,7 @@ function normalizeAccount(raw) {
     transferredAt: Number(raw.transferredAt ?? raw.transferred_at) || null,
     temporaryExpiresAt: Number(raw.temporaryExpiresAt ?? raw.temporary_expires_at) || null,
     wakeup,
+    renewalPending: raw.renewalPending === true,
     tokenGeneration: Number(raw.tokenGeneration ?? raw.token_generation) || 0,
     createdAt: Number(raw.createdAt ?? raw.created_at) || Math.floor(Date.now() / 1000),
     lastUsed: Number(raw.lastUsed ?? raw.last_used) || Math.floor(Date.now() / 1000),

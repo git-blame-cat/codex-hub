@@ -1,971 +1,337 @@
-import { AccountManager } from "./account-manager.mjs";
-import { AccountWakeupManager } from "./account-wakeup.mjs";
-import { CdpClient, findCodexTarget } from "./cdp-client.mjs";
-import { CodexContextManager } from "./codex-context.mjs";
-import { CodexRuntimeManager } from "./codex-runtime/manager.mjs";
-import { prepareCodexLaunch } from "./codex-bridge.mjs";
-import { ExtraModelManager } from "./extra-model-manager.mjs";
-import { requestHostToolReload } from "./host-health.mjs";
-import { ModelCatalogCoordinator } from "./model-catalog-coordinator.mjs";
-import { ModelRouterManager } from "./model-router.mjs";
-import {
-  isCodexRunning,
-  isRelayStateCurrent,
-  restartCodex,
-} from "./platform.mjs";
-import { recoverWithOfficialCodexLogin } from "./official-login.mjs";
-import { TokenUsageProcessClient } from "./token-usage/process-client.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { join, dirname } from "node:path";
 import { isSea } from "node:sea";
-import * as initialWidget from "./widget.mjs";
-import {
-  DEFAULT_PORT,
-  APP_DISPLAY_VERSION,
-  TARGET_POLL_MS,
-  QUOTA_REFRESH_MS,
-  DEEPSEEK_BALANCE_REFRESH_MS,
-  STARTUP_GRACE_MS,
-  TOKEN_USAGE_FALLBACK_MS,
-  INJECTION_ERROR_LOG_INTERVAL_MS,
-} from "./injector/contract.mjs";
-import { delay, debugLog } from "./injector/logging.mjs";
-import { createWidgetSession } from "./injector/widget-session.mjs";
-import { createHostHealthSession } from "./injector/host-health-session.mjs";
-import { readVisibleHostTask } from "./injector/active-task.mjs";
-import { createSafeRestartCoordinator } from "./injector/safe-restart.mjs";
-import { AppUpdateManager } from "./app-update/manager.mjs";
-import packageJson from "../package.json" with { type: "json" };
+import * as widget from "./widget.mjs";
+import { loadDevWidget } from "./dev-runtime.mjs";
+import { hasUsableCredentials } from "./account-manager/accounts.mjs";
+import { Accounts } from "./accounts/schedule.mjs";
+import { ExtraModelManager } from "./extra-model-manager.mjs";
+import { Usage } from "./usage/client.mjs";
+import { Instances } from "./instances/manager.mjs";
+import { Pages } from "./injector/pages.mjs";
+import { Updater } from "./updater/index.mjs";
+import { dataRoot, legacyRunning, readJson, writeJson } from "./platform.mjs";
+import { showLaunchError } from "./windows.mjs";
+import { hash } from "./instances/local.mjs";
 
-export async function runInjector({
-  port = DEFAULT_PORT,
-  once = false,
-  injectionMode = null,
-  accountManager = new AccountManager(),
-  contextManager = new CodexContextManager(),
-  extraModelManager = new ExtraModelManager(),
-  modelRouterManager = new ModelRouterManager(),
-  codexRuntimeManager = new CodexRuntimeManager(),
-  tokenUsageManager = new TokenUsageProcessClient(),
-  modelCatalogCoordinator = new ModelCatalogCoordinator({
-    accountManager,
-    contextManager,
-  }),
-  managersInitialized = false,
-  codexRuntimeManagerInitialized = false,
-  accountManagerInitialized = false,
-  prepareLaunch = (modelCatalogRequest = null) =>
-    prepareCodexLaunch({
-      accountManager,
-      extraModelManager,
-      contextManager,
-      modelRouterManager,
-      codexRuntimeManager,
-      modelCatalogCoordinator,
-      modelCatalogRequest,
-    }),
-  recoverLaunch = null,
-  registerLaunchRecovery = null,
-  registerWidgetReload = null,
-  getLaunchOptions = () => null,
-  openLogs = null,
-  updateManager = null,
-} = {}) {
-  if (!accountManagerInitialized) await accountManager.initialize();
-  if (!managersInitialized) {
-    await contextManager.initialize();
-    await extraModelManager.initialize();
-  }
-  if (!codexRuntimeManagerInitialized) await codexRuntimeManager.initialize();
-  const tokenInitialization = tokenUsageManager.initialize().catch((error) => {
-    console.error(`[token-usage] 初始化失败: ${error.message}`);
-  });
-  if (once) await tokenInitialization;
-  let cdp = null;
-  let targetId = null;
+export class Panel {
+  widget = widget;
+  choices = [];
+  paused = false;
+  operations = 0;
+  models = new ExtraModelManager({ dataDir: dataRoot });
+  instances = new Instances(this.models);
+  pages = new Pages(this);
+  usage = new Usage(() => this.changed());
+  accounts = new Accounts(() => this.changed());
+  updater = new Updater(this);
+  balanceFile = join(dataRoot, "balance.json");
 
-  let lastAccountOperationJson = null;
-
-  let removeTokenUsageListener = () => {};
-  let removeNetworkListener = () => {};
-  let removeTurnStateListener = () => {};
-  let removeExtraModelListener = () => {};
-  let removeCodexRuntimeListener = () => {};
-  let activeAction = null;
-  const activeModelDetections = new Set();
-  let restartingCodex = false;
-  let hasSeenCodexProcess = false;
-  let stopped = false;
-  let stopping = false;
-  let quotaRefreshTimer = null;
-  let quotaRefreshPromise = null;
-  let quotaRefreshRequested = false;
-  let deepSeekBalanceTimer = null;
-  let tokenUsageFallbackTimer = null;
-
-  let lastInjectionError = null;
-  let lastInjectionErrorAt = 0;
-  let launchRecoveryRequested = false;
-  let widget = initialWidget;
-  let appDisplayVersion = APP_DISPLAY_VERSION;
-  let pendingWidgetReload = null;
-  let widgetReloading = false;
-  let modelRouterClosePromise = null;
-  let safeRestartCoordinator = null;
-  let accountRestartRecovery = null;
-  let officialLoginAbortController = null;
-
-  const startupDeadline = Date.now() + STARTUP_GRACE_MS;
-  const widgetSession = createWidgetSession({
-    injectionMode,
-    accountManager,
-    contextManager,
-    extraModelManager,
-    modelRouterManager,
-    tokenUsageManager,
-    get cdp() {
-      return cdp;
-    },
-    get stopped() {
-      return stopped;
-    },
-    get widget() {
-      return widget;
-    },
-    get appDisplayVersion() {
-      return appDisplayVersion;
-    },
-    get widgetReloading() {
-      return widgetReloading;
-    },
-    get hostHealth() {
-      return hostHealthSession.hostHealth;
-    },
-    get wakeupManager() {
-      return wakeupManager;
-    },
-    get appUpdate() { return appUpdateManager.getViewModel(); },
-    get codexRuntime() { return codexRuntimeManager.getViewModel(); },
-    get safeRestart() { return safeRestartCoordinator?.getViewModel() ?? null; },
-  });
-
-  const appUpdateManager = updateManager ?? new AppUpdateManager({ version: packageJson.version,
-    onChange() {
-      widgetSession.markWidgetDataDirty();
-      void widgetSession.requestWidgetUpdate().catch(error => console.error(`[update] ${error.message}`));
-    } });
-  if (!once) appUpdateManager.start();
-  if (!once) codexRuntimeManager.start();
-
-  const hostHealthSession = createHostHealthSession({
-    getLaunchOptions,
-    readActiveTask: async () => cdp?.isConnected
-      ? cdp.evaluate(`(${readVisibleHostTask.toString()})()`) : null,
-    get stopped() {
-      return stopped;
-    },
-    markWidgetDataDirty: widgetSession.markWidgetDataDirty,
-    requestWidgetUpdate: widgetSession.requestWidgetUpdate,
-  });
-
-  const wakeupManager = new AccountWakeupManager(accountManager, () => {
-    widgetSession.markWidgetDataDirty();
-    void widgetSession.requestWidgetUpdate().catch((error) => {
-      console.error(`[wakeup] 面板刷新失败：${error.message}`);
-    });
-  });
-
-  safeRestartCoordinator = createSafeRestartCoordinator({
-    getLaunchOptions,
-    getThreadId: () => hostHealthSession.selectedTask?.hostId === "local"
-      ? hostHealthSession.selectedTask.threadId
-      : null,
-    restart: () => accountRestartRecovery
-      ? authenticationRecoveryUsesOfficialLogin(accountRestartRecovery)
-        ? restartForOfficialLogin()
-        : restartForAccountChange()
-      : restartForHostHealth(),
-    onChange() {
-      if (stopped) return;
-      widgetSession.markWidgetDataDirty();
-      void widgetSession.requestWidgetUpdate().catch((error) => {
-        console.error(`[lifecycle] 安全重启状态刷新失败：${error.message}`);
-      });
-    },
-  });
-
-  function syncAsyncAccountOperation() {
-    const operationJson = JSON.stringify(accountManager.operation ?? null);
-    if (operationJson === lastAccountOperationJson) return;
-    lastAccountOperationJson = operationJson;
-    widgetSession.markWidgetDataDirty();
+  message(id) {
+    if (this.legacy) return "旧版仍在运行，已暂停官方窗口和账号接入";
+    if (this.notice) return this.notice;
+    const usage = this.usage.sources.get(id)?.view;
+    const warning = usage?.error ? usage.error +
+      (usage.updatedAt && usage.status === "error" ? " · 快照 " + new Date(usage.updatedAt).toLocaleString("zh-CN") : "") : "";
+    if (id !== "official") return warning;
+    if (this.accounts.error) return this.accounts.error;
+    const counts = this.accounts.summary;
+    if (counts?.damaged || counts?.skipped) return "旧版账号已接入 " + counts.imported +
+      " 个，跳过 " + counts.skipped + " 个（非活动 OAuth " + counts.inactive +
+      "，凭据不全 " + counts.incomplete + "，重复 " + counts.duplicate + "），无法读取 " + counts.damaged + " 个";
+    return warning;
   }
 
-  const stop = () => {
-    stopped = true;
-    officialLoginAbortController?.abort();
-    officialLoginAbortController = null;
-    safeRestartCoordinator?.close();
-    widgetSession.reset();
-    registerLaunchRecovery?.(null);
-    registerWidgetReload?.(null);
-    wakeupManager.close();
-    appUpdateManager.close();
-    codexRuntimeManager.close();
-    clearTimeout(quotaRefreshTimer);
-    clearTimeout(deepSeekBalanceTimer);
-    clearTimeout(tokenUsageFallbackTimer);
-    hostHealthSession.closeHostHealthWatcher();
-    quotaRefreshTimer = null;
-    tokenUsageFallbackTimer = null;
-    removeTokenUsageListener();
-    removeTokenUsageListener = () => {};
-    removeNetworkListener();
-    removeNetworkListener = () => {};
-    removeTurnStateListener();
-    removeTurnStateListener = () => {};
-    removeExtraModelListener();
-    removeExtraModelListener = () => {};
-    removeCodexRuntimeListener();
-    removeCodexRuntimeListener = () => {};
-    cdp?.close();
-    accountManager.close();
-    extraModelManager.close();
-    tokenUsageManager.close();
-    modelCatalogCoordinator.close();
-    modelRouterClosePromise ??= modelRouterManager.close().catch((error) => {
-      console.error(`[model-router] 关闭失败：${error.message}`);
-    });
-  };
-  const stopAndExit = async () => {
-    if (stopping) return;
-    stopping = true;
-    await accountManager
-      .syncCurrentAccountFromOfficialCredentials()
-      .catch((error) => {
-        console.error(
-          `[lifecycle] 退出前同步 Codex 凭证失败: ${error.message}`,
-        );
-      });
-    stop();
-    await tokenUsageManager.flush().catch((error) => {
-      console.error(`[token-usage] 退出前保存缓存失败: ${error.message}`);
-    });
-    await modelRouterClosePromise;
-    setTimeout(() => process.exit(0), 250);
-  };
-  process.once("SIGINT", () => void stopAndExit());
-  process.once("SIGTERM", () => void stopAndExit());
-
-  if (typeof recoverLaunch === "function") {
-    registerLaunchRecovery?.(() => {
-      if (!stopped) launchRecoveryRequested = true;
-    });
-  }
-  registerWidgetReload?.((nextWidget, version) => {
-    if (!stopped && !isSea())
-      pendingWidgetReload = { widget: nextWidget, version };
-  });
-
-  function requestSafeAccountRestart(recovery) {
-    accountRestartRecovery = recovery;
-    console.log(`[accounts] ${recovery.message}`);
-    void safeRestartCoordinator.request().catch((error) => {
-      if (!stopped) console.error(`[accounts] 自动恢复后的安全重启失败: ${error.message}`);
-    }).finally(() => {
-      if (accountRestartRecovery === recovery) accountRestartRecovery = null;
-    });
+  changed() {
+    if (!this.paused && this.modelView) this.pages.update();
   }
 
-  async function refreshQuotas() {
-    if (accountManager.store.list().length > 0) {
-      const refresh = await accountManager.refreshAll({ recoverCurrentSession: true });
-      widgetSession.markWidgetDataDirty();
-      if (refresh.authenticationRecovery?.restartRequired) {
-        requestSafeAccountRestart(refresh.authenticationRecovery);
+  async start(explicit, expectedPages) {
+    this.actions = new DatabaseSync(join(dataRoot, "actions.sqlite"));
+    this.actions.exec("CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, result TEXT, created INTEGER);");
+    await this.models.initialize();
+    const cache = await readJson(this.balanceFile).catch(() => null);
+    const deep = this.models.settings.platforms.find(item => item.preset === "deepseek");
+    if (deep?.apiKey && cache?.key === hash(deep.apiKey)) {
+      this.models.deepSeekBalance = cache.balance;
+      this.models.deepSeekBalanceUpdatedAt = cache.updatedAt;
+    }
+    this.modelView = this.models.getViewModel();
+    this.models.onChange(view => { this.modelView = view; this.changed(); });
+    await this.updater.load();
+    if (explicit) {
+      let warning;
+      try {
+        const entry = await this.instances.open("official");
+        if (!entry.port) warning = "现有官方窗口未开启调试端口。请在下次正常退出后通过 1.x 启动，当前任务未受影响。";
+      } catch {
+        warning = "无法打开或聚焦官方窗口。请确认已安装随附 Codex CLI 的桌面客户端。现有任务保持运行。";
+      }
+      if (warning) {
+        console.error(warning);
+        if (process.platform === "win32" && isSea()) void showLaunchError(warning);
       }
     }
-  }
-
-  function scheduleQuotaRefresh(delayMs = QUOTA_REFRESH_MS) {
-    clearTimeout(quotaRefreshTimer);
-    if (stopped) return;
-    quotaRefreshTimer = setTimeout(() => {
-      quotaRefreshTimer = null;
-      void runQuotaRefresh({ repeatIfRunning: true });
-    }, delayMs);
-  }
-
-  async function runQuotaRefresh({ repeatIfRunning = false } = {}) {
-    if (quotaRefreshPromise) {
-      if (repeatIfRunning) quotaRefreshRequested = true;
-      return quotaRefreshPromise;
+    await this.discover();
+    // 开发版接管失败时由旧进程恢复，不让缺少原窗口的新面板启动账号调度。
+    if (expectedPages.some(key => !this.pages.connections.has(key))) {
+      throw new Error("新面板未能接入原有窗口");
     }
-    const task = (async () => {
-      do {
-        quotaRefreshRequested = false;
-        try {
-          await refreshQuotas();
-        } catch (error) {
-          widgetSession.markWidgetDataDirty();
-          console.error(`[quota] ${error.message}`);
+    this.followStartup("official");
+    this.accounts.connecting = this.accounts.connect().finally(() => { this.accounts.connecting = null; });
+    void this.balance();
+    this.started = true;
+    this.updater.start();
+    this.health = setInterval(() => void this.discover(), 15000);
+    this.balanceTimer = setInterval(() => void this.balance(), 300000);
+  }
+
+  followStartup(id) {
+    this.startupTimers ??= new Map();
+    clearTimeout(this.startupTimers.get(id));
+    const retry = delays => {
+      if (!delays.length || this.closed) return;
+      this.startupTimers.set(id, setTimeout(async () => {
+        await this.discover();
+        if (![...this.pages.connections.values()].some(p => p.entry.id === id)) retry(delays);
+      }, delays.shift()));
+    };
+    retry([350, 800, 1700, 3200]);
+  }
+
+  discover() {
+    if (this.paused) return;
+    if (this.discovery) return this.discovery;
+    this.discovery = this.scan().catch(() => {
+      this.notice = "部分窗口暂不可用，未重新启动桌面";
+      this.changed();
+    }).finally(() => { this.discovery = null; });
+    return this.discovery;
+  }
+
+  async scan() {
+    const legacy = await legacyRunning();
+    if (legacy !== this.legacy) {
+      this.legacy = legacy;
+      if (legacy) this.notice = "旧版仍在运行，已暂停官方窗口和账号接入";
+      else if (this.notice?.startsWith("旧版仍")) this.notice = null;
+    }
+    const list = await this.instances.list();
+    if (legacy) {
+      const official = list.find(item => item.id === "official");
+      official.entry = null;
+      official.state = "请先退出旧版";
+    }
+    this.accounts.wakeup.checkClock();
+    if (!this.lastCleanup || Date.now() - this.lastCleanup > 86400000) {
+      const boots = new Set(list.map(item => item.entry?.boot));
+      if (!list.some(item => item.state === "启动中或归属待确认")) {
+        const old = this.actions.prepare("SELECT id FROM actions WHERE created < ?").all(Date.now() - 30 * 86400000);
+        const discard = this.actions.prepare("DELETE FROM actions WHERE id=?");
+        for (const { id } of old) if (!boots.has(id.split("/")[0])) discard.run(id);
+        this.lastCleanup = Date.now();
+      }
+    }
+    if (this.paused) return;
+    this.choices = list.map(({ id, name, entry, enabled, state }) => ({
+      id, name, enabled, running: !!entry,
+      state: id === "official" && entry && state === "官方原生" ? this.accounts.origin ?? "配置未核实" : state,
+    }));
+    for (const page of this.pages.connections.values()) {
+      if (!list.some(item => item.entry?.attached && item.entry.boot === page.entry.boot)) this.pages.closePage(page);
+    }
+    for (const id of this.usage.sources.keys()) {
+      if (!list.some(item => item.id === id && item.entry)) await this.usage.detach(id);
+    }
+    await Promise.allSettled(list.filter(item => item.entry?.attached).map(item =>
+      this.pages.attach(item.entry, this.models.settings.platforms.find(p => p.id === item.id)?.preset)));
+    await this.pages.health();
+    this.changed();
+    if (this.updater.deferred) this.updater.request(this.updater.manual);
+  }
+
+  async balance(force = false) {
+    if (this.paused || this.balanceTask) return this.balanceTask;
+    const p = this.models.settings.platforms.find(item => item.preset === "deepseek");
+    if (!p?.apiKey || (!force && (!p.enabled || Date.now() - this.models.deepSeekBalanceUpdatedAt < 300000))) return;
+    this.balanceTask = this.instances.pendingDisable(p.id).then(blocked => {
+      if (blocked || this.paused || this.closed || !this.models.settings.platforms.includes(p)) return null;
+      return this.models.refreshDeepSeekBalance();
+    }).then(result => {
+      if (!result) return;
+      const view = result.deepSeekBalance;
+      if (view.updatedAt && !view.error) return writeJson(this.balanceFile, { key: hash(p.apiKey), balance: view.balance, updatedAt: view.updatedAt });
+    }).catch(() => {}).finally(() => { this.balanceTask = null; });
+    return this.balanceTask;
+  }
+
+  async handle(page, action, key) {
+    if (this.paused) return;
+    this.operations++;
+    this.notice = null;
+    const once = !["panel-open", "refresh-all", "app-update-check", "extra-deepseek-refresh-balance", "instance-open"].includes(action.type);
+    let claimed = false;
+    try {
+      if (once) {
+        const claim = this.actions.prepare("INSERT OR IGNORE INTO actions VALUES (?,NULL,?)").run(key, Date.now());
+        if (!claim.changes) {
+          const prior = this.actions.prepare("SELECT result FROM actions WHERE id=?").get(key);
+          if (!prior?.result || prior.result === "failed") this.notice = "上次操作未确认，未自动重发";
+          return;
         }
-      } while (quotaRefreshRequested && !stopped);
-    })().finally(() => {
-      if (quotaRefreshPromise === task) quotaRefreshPromise = null;
-      scheduleQuotaRefresh();
-    });
-    quotaRefreshPromise = task;
-    return task;
+        claimed = true;
+      }
+      const result = this.dispatch(page, action);
+      this.changed();
+      await result;
+      if (claimed) this.actions.prepare("UPDATE actions SET result='done' WHERE id=?").run(key);
+    } catch (error) {
+      if (claimed) this.actions.prepare("UPDATE actions SET result='failed' WHERE id=?").run(key);
+      const message = String(error.message || "操作失败").slice(0, 200);
+      if (action.type.startsWith("extra-")) this.models.setError(message);
+      else this.notice = message;
+    } finally { this.operations--; this.changed(); }
   }
 
-  async function connectAndInject() {
-    let reconnected = false;
-    if (!cdp?.isConnected) {
-      const target = await findCodexTarget(port);
-      if (!target) throw new Error("CDP 已连接，但未找到 Codex 主页面");
-      cdp?.close();
-      cdp = new CdpClient(target.webSocketDebuggerUrl);
-      await cdp.connect();
-      targetId = target.id;
-      widgetSession.reset();
-      lastAccountOperationJson = null;
-      reconnected = true;
-      await contextManager.refresh();
+  async dispatch(page, a) {
+    const entry = page.entry;
+    const id = entry.id;
+    if (["extra-model-detect", "extra-platform-models-refresh"].includes(a.type) &&
+        a.platform?.id && await this.instances.pendingDisable(a.platform.id)) {
+      throw new Error("停用尚待确认，暂不发送请求");
     }
-    if (reconnected) {
-      const tokenRefresh = tokenUsageManager.refresh().catch((error) => {
-        console.error(`[token-usage] 刷新失败: ${error.message}`);
-      });
-      if (once) await tokenRefresh;
-      void tokenRefresh
-        .then(() => {
-          if (!once) return widgetSession.requestWidgetUpdate();
-          return undefined;
-        })
-        .catch((error) => {
-          console.error(`[token-usage] 实时 Widget 刷新失败: ${error.message}`);
-        });
-      scheduleTokenUsageFallback();
+    switch (a.type) {
+      case "panel-open":
+        void this.balance();
+        void this.accounts.refresh();
+        return;
+      case "instance-open":
+        if (!this.choices.some(item => item.id === a.platformId)) throw new Error("平台不存在");
+        await this.instances.open(a.platformId);
+        this.followStartup(a.platformId);
+        return;
+      case "app-update-check": return this.updater.check(true);
+      case "app-update-toggle": return this.updater.toggle(a.enabled === true);
+      case "app-update-install": return this.updater.request();
+      case "extra-platform-models-refresh": return this.models.refreshPresetModels(a.platform, a.id);
+      case "extra-model-detect": return this.models.detectModel(a.platform, a.modelId, { requestId: a.requestId });
+      case "extra-deepseek-refresh-balance": return this.balance(true);
+      case "extra-platform-save":
+      case "extra-platform-remove":
+        if (a.type === "extra-platform-save") await this.models.savePlatform(a.platform, { requestId: a.requestId });
+        else await this.models.removePlatform(a.platformId, a.revision);
+        void this.balance();
+        void this.discover();
+        return;
+      case "safe-restart": return this.restart(page);
     }
-    await widgetSession.requestWidgetUpdate();
-    if (reconnected) {
-      if (lastInjectionError) console.log("[injector] Codex 页面连接已恢复");
-      console.log(`[injector] 已连接并注入 Codex 主页面（${targetId}）`);
-      lastInjectionError = null;
-      lastInjectionErrorAt = 0;
+    if (id !== "official") throw new Error("请在官方窗口管理登录账号");
+    if (!this.accounts.ready) {
+      if (a.type === "refresh-all" && !this.accounts.connecting) {
+        this.accounts.connecting = this.accounts.connect().finally(() => { this.accounts.connecting = null; });
+        return this.accounts.connecting;
+      }
+      throw new Error("账号管理暂不可用，请稍后刷新");
+    }
+    if (this.restarting || await legacyRunning()) throw new Error("请等待账号交接或先退出旧版");
+    const manager = this.accounts.manager;
+    switch (a.type) {
+      case "wakeup-save": return this.accounts.wakeup.save(a.accountId, a);
+      case "wakeup-now": return this.accounts.wakeup.trigger(a.accountId);
+      case "oauth-add": manager.beginOAuthLogin(); return;
+      case "oauth-cancel": return manager.cancelOAuthLogin();
+      case "token-add": return manager.importTokenInput(a.token);
+      case "api-key-add": return manager.addApiKey(a.apiKey, a.name);
+      case "local-import": return manager.importLocalAccount();
+      case "account-transfer": return manager.exportAccounts(a, "file");
+      case "account-transfer-copy": return manager.exportAccounts(a, "clipboard");
+      case "restore-transferred": return manager.restoreTransferredAccount(a.accountId);
+      case "refresh-all": return this.accounts.refresh(true);
+      case "remove-account": return manager.removeAccount(a.accountId);
+      case "switch-account": {
+        const target = manager.store.get(a.accountId);
+        if (!hasUsableCredentials(target) || manager.backend !== "file") {
+          throw new Error("目标账号或存储后端不可切换，请在官方窗口处理");
+        }
+        if (a.accountId === manager.store.index.currentAccountId) return;
+        return this.restart(page, a.accountId);
+      }
+      default: throw new Error("不支持此操作");
+    }
+  }
+
+  async restart(page, targetAccount) {
+    if (this.restarting || this.operations !== 1 || this.accounts.wakeup.jobs.size || this.accounts.manager.oauthPromise || this.accounts.wakeup.checkPromise) {
+      throw new Error("仍有操作未完成，请稍后重试");
+    }
+    this.restarting = page.entry.id;
+    const accounts = this.accounts;
+    accounts.paused = accounts.wakeup.paused = true;
+    accounts.wakeup.schedule();
+    try {
+      await accounts.task;
+      if (accounts.ready) await accounts.manager.syncCurrentAccountFromOfficialCredentials();
+      const task = await page.cdp.evaluate("location.href");
+      if (!task?.startsWith("app://-/index.html")) throw new Error("当前页面无法核实");
+      const reopen = beforeOpen => this.instances.restart(page.entry.id, page.entry.boot, page.thread, beforeOpen);
+      if (targetAccount) await accounts.manager.switchAccount(targetAccount, reopen);
+      else await reopen();
+    } finally {
+      this.restarting = null;
+      accounts.paused = accounts.wakeup.paused = false;
+      accounts.wakeup.schedule();
+      this.followStartup(page.entry.id);
+    }
+  }
+
+  async freeze() {
+    if (this.paused || this.legacy || !this.started || this.operations || this.accounts.busy || this.instances.opening.size || this.balanceTask ||
+        this.models.probes?.size || this.discovery || this.restarting) return false;
+    this.paused = this.accounts.paused = this.accounts.wakeup.paused = true;
+    this.accounts.wakeup.schedule();
+    const frozen = await this.pages.freeze(true).catch(() => false);
+    if (!frozen || this.operations || this.accounts.busy || this.closed) {
+      await this.resume();
+      return false;
     }
     return true;
   }
 
-  function scheduleTokenUsageFallback() {
-    clearTimeout(tokenUsageFallbackTimer);
-    if (stopped || once) return;
-    tokenUsageFallbackTimer = setTimeout(async () => {
-      tokenUsageFallbackTimer = null;
-      try {
-        await tokenUsageManager.refresh({ notify: true });
-      } catch (error) {
-        console.error(`[token-usage] 兜底刷新失败: ${error.message}`);
-      } finally {
-        scheduleTokenUsageFallback();
-      }
-    }, TOKEN_USAGE_FALLBACK_MS);
+  async resume() {
+    if (this.closed) return;
+    await this.pages.freeze(false).catch(() => {});
+    this.paused = this.accounts.paused = this.accounts.wakeup.paused = false;
+    this.accounts.wakeup.schedule();
+    this.changed();
   }
 
-  removeTokenUsageListener = tokenUsageManager.onChange(() => {
-    widgetSession.markWidgetDataDirty();
-    void widgetSession.requestWidgetUpdate().catch((error) => {
-      console.error(`[token-usage] 事件驱动 Widget 刷新失败: ${error.message}`);
-    });
-  });
-  removeNetworkListener =
-    modelRouterManager.onNetworkChange?.(() => {
-      widgetSession.markWidgetDataDirty();
-      void widgetSession.requestWidgetUpdate().catch((error) => {
-        console.error(
-          `[model-router] 网络状态 Widget 刷新失败: ${error.message}`,
-        );
-      });
-    }) ?? (() => {});
-  removeTurnStateListener =
-    modelRouterManager.onTurnStateChange?.(() => {
-      widgetSession.markWidgetDataDirty();
-      void widgetSession.requestWidgetUpdate().catch((error) => {
-        console.error(`[model-router] Turn state Widget 刷新失败: ${error.message}`);
-      });
-    }) ?? (() => {});
-  removeExtraModelListener =
-    extraModelManager.onChange?.(() => {
-      widgetSession.markWidgetDataDirty();
-      void widgetSession.requestWidgetUpdate().catch((error) => {
-        console.error(`[extra-models] 面板状态刷新失败: ${error.message}`);
-      });
-    }) ?? (() => {});
-  removeCodexRuntimeListener =
-    codexRuntimeManager.onChange?.(() => {
-      widgetSession.markWidgetDataDirty();
-      void widgetSession.requestWidgetUpdate().catch((error) => {
-        console.error(`[codex-runtime] 面板状态刷新失败: ${error.message}`);
-      });
-    }) ?? (() => {});
-
-  async function startAction(action) {
-    widgetSession.markWidgetDataDirty();
+  async reload() {
+    if (isSea() || !await this.freeze()) return false;
     try {
-      switch (action?.type) {
-        case "app-update-check":
-          void appUpdateManager.check();
-          break;
-        case "app-update-open":
-          await appUpdateManager.open({ threadId: hostHealthSession.selectedTask?.threadId,
-            launchOptions: getLaunchOptions?.(), cdpPort: port, requestId: action.requestId });
-          break;
-        case "codex-runtime-check":
-          await codexRuntimeManager.check({ force: true });
-          break;
-        case "codex-runtime-install":
-          await codexRuntimeManager.installLatest();
-          break;
-        case "codex-runtime-select":
-          await codexRuntimeManager.select({
-            mode: action.mode,
-            version: action.version,
-            path: action.path,
-          });
-          break;
-        case "codex-runtime-mcp-sharing":
-          await codexRuntimeManager.setMcpConnectionSharing(action.enabled === true);
-          break;
-        case "host-health-recheck":
-        case "host-health-diagnose":
-        case "host-health-reload":
-          hostHealthSession.hostHealthActionError = null;
-          const selectionToken = hostHealthSession.selectionToken;
-          if (!hostHealthSession.hostHealth.canCheck ||
-              action.sessionId !== hostHealthSession.hostHealth.sessionId ||
-              action.threadId !== hostHealthSession.selectedTask?.threadId ||
-              hostHealthSession.selectedTask?.hostId !== "local" ||
-              selectionToken?.threadId !== action.threadId ||
-              selectionToken?.sessionId !== action.sessionId) {
-            throw new Error("当前任务已切换或检查服务尚未就绪，请重新打开详情");
-          }
-          await requestHostToolReload(getLaunchOptions?.()?.relay, {
-            action: action.type === "host-health-recheck" ? "check"
-              : action.type === "host-health-diagnose" ? "diagnose" : "reload",
-            threadId: action.threadId,
-            sessionId: action.sessionId,
-            selectionSourceId: selectionToken.sourceId,
-            selectionRevision: selectionToken.revision,
-          });
-          hostHealthSession.lastHostHealthCheckAt = 0;
-          await hostHealthSession.syncHostHealth({ force: true });
-          break;
-        case "host-health-open-logs":
-          hostHealthSession.hostHealthActionError = null;
-          if (typeof openLogs !== "function")
-            throw new Error("当前启动入口没有日志打开能力");
-          await openLogs();
-          hostHealthSession.lastHostHealthCheckAt = 0;
-          await hostHealthSession.syncHostHealth({ force: true });
-          break;
-        case "safe-restart":
-        case "host-health-restart":
-          hostHealthSession.hostHealthActionError = null;
-          // Keep draining page actions while the safe gate waits, otherwise a
-          // second click cannot deliver the user's confirmed force request.
-          void safeRestartCoordinator.request().catch((error) => {
-            if (!stopped) console.error(`[action] ${error.message}`);
-          });
-          break;
-        case "safe-restart-force":
-          // The original request owns failure reporting; this is the same
-          // promise and only changes it from waiting to forced restart.
-          void safeRestartCoordinator.force().catch(() => {});
-          break;
-        case "wakeup-save":
-          await wakeupManager.save(action.accountId, {
-            enabled: action.enabled,
-            times: action.times,
-          });
-          break;
-        case "wakeup-now":
-          wakeupManager.trigger(action.accountId);
-          break;
-        case "oauth-add":
-          accountManager.beginOAuthLogin();
-          break;
-        case "oauth-cancel":
-          accountManager.cancelOAuthLogin();
-          break;
-        case "token-add":
-          await accountManager.importTokenInput(action.token);
-          break;
-        case "api-key-add":
-          await accountManager.addApiKey(action.apiKey, action.name);
-          break;
-        case "local-import":
-          await accountManager.importLocalAccount();
-          break;
-        case "account-transfer": {
-          const transfer = await accountManager.exportAccounts({
-            mode: action.mode,
-            accountIds: action.accountIds,
-          });
-          if (transfer.restartRequired) await restartForAccountChange();
-          break;
-        }
-        case "restore-transferred":
-          await accountManager.restoreTransferredAccount(action.accountId);
-          break;
-        case "refresh-all":
-          {
-            const refresh = await accountManager.refreshAllWithOperation();
-            if (refresh?.authenticationRecovery?.restartRequired) {
-              requestSafeAccountRestart(refresh.authenticationRecovery);
-            }
-          }
-          break;
-        case "remove-account":
-          await accountManager.removeAccount(action.accountId);
-          break;
-        case "context-refresh":
-          await refreshModelCatalogManually();
-          break;
-        case "context-save":
-          await contextManager.setOverride(
-            action.slug,
-            action.contextWindow,
-            action.maxContextWindow,
-          );
-          await restartForConfigurationChange({ context: true });
-          break;
-        case "context-reset":
-          await contextManager.resetOverride(action.slug);
-          await restartForConfigurationChange({ context: true });
-          break;
-        case "context-reset-all":
-          await contextManager.resetAll();
-          await restartForConfigurationChange({ context: true });
-          break;
-        case "extra-deepseek-refresh-balance":
-          await extraModelManager.refreshDeepSeekBalance();
-          break;
-        case "extra-platform-save": {
-          await extraModelManager.savePlatform(action.platform, {
-            reservedModelIds: contextManager
-              .getViewModel()
-              .models.map((model) => model.slug),
-            requestId: action.requestId,
-          });
-          scheduleDeepSeekBalanceRefresh();
-          break;
-        }
-        case "extra-platform-models-refresh":
-          await extraModelManager.refreshPresetModels(action.platform);
-          break;
-        case "extra-model-detect": {
-          await extraModelManager.detectModel(action.platform, action.modelId, {
-            requestId: action.requestId,
-          });
-          break;
-        }
-        case "extra-platform-remove":
-          await extraModelManager.removePlatform(action.platformId);
-          break;
-        case "switch-account":
-          await accountManager.switchAccount(action.accountId);
-          await restartForAccountChange();
-          break;
-        default:
-          console.error(`[action] 未知操作: ${action?.type ?? "empty"}`);
+      const next = await loadDevWidget(dirname(dirname(process.argv[1])));
+      for (const page of this.pages.connections.values()) {
+        await page.cdp.evaluate("window.__codexQuotaWidget?.destroy()");
+        page.session.reset();
       }
-    } catch (error) {
-      if (String(action?.type ?? "").startsWith("host-health-")) {
-        hostHealthSession.hostHealthActionError = error.message;
-        hostHealthSession.lastHostHealthCheckAt = 0;
-        await hostHealthSession.syncHostHealth({ force: true });
-      }
-      if (String(action?.type ?? "").startsWith("context-")) {
-        contextManager.setError(error.message);
-      }
-      if (String(action?.type ?? "").startsWith("codex-runtime-")) {
-        console.error(`[codex-runtime] ${error.message}`);
-      }
-      if (
-        (String(action?.type ?? "").startsWith("extra-platform-") ||
-          action?.type === "extra-model-detect") &&
-        action?.type !== "extra-deepseek-refresh-balance"
-      ) {
-        extraModelManager.setError(error.message);
-      }
-      console.error(`[action] ${error.message}`);
-    }
+      this.widget = next;
+      return true;
+    } finally { await this.resume(); }
   }
 
-  async function restartCodexWithRuntimeFallback(options) {
-    const launched = await codexRuntimeManager.launchWithFallback(options, {
-      launch: (next) => restartCodex(port, next),
-      prepare: prepareLaunch,
-    });
-    await codexRuntimeManager.confirmLaunch({
-      runtime: launched.options.codexRuntime,
-      disposition: launched.options.runtimeDisposition,
-    });
-    return launched.options;
+  async close(replace) {
+    this.paused = true;
+    this.closed = true;
+    for (const timer of this.startupTimers?.values() ?? []) clearTimeout(timer);
+    clearInterval(this.balanceTimer);
+    clearInterval(this.health);
+    this.updater.close();
+    this.accounts.close();
+    this.models.close();
+    await this.discovery;
+    await this.pages.close(replace);
+    await this.usage.close();
+    await this.updater.save?.catch(() => {});
+    await this.accounts.manager.store.writeQueue;
+    this.actions.close();
   }
-
-  async function restartForAccountChange() {
-    restartingCodex = true;
-    try {
-      await finishAccountChangeRestart();
-    } finally {
-      restartingCodex = false;
-    }
-  }
-
-  async function restartForOfficialLogin() {
-    restartingCodex = true;
-    const abortController = new AbortController();
-    officialLoginAbortController = abortController;
-    try {
-      const executable = getLaunchOptions()?.codexRuntime?.executable ?? null;
-      console.log("[accounts] 已启动 Codex 官方登录，请在浏览器中完成授权");
-      await recoverWithOfficialCodexLogin(accountManager, {
-        executable,
-        signal: abortController.signal,
-      });
-      if (!stopped) await finishAccountChangeRestart();
-    } finally {
-      if (officialLoginAbortController === abortController) {
-        officialLoginAbortController = null;
-      }
-      restartingCodex = false;
-    }
-  }
-
-  async function finishAccountChangeRestart() {
-    const options = await restartCodexWithRuntimeFallback(
-      await prepareLaunch(),
-    );
-    extraModelManager.markRestarted();
-    if (options.officialCatalogChanged) {
-      if (options.officialCatalogSource === "bundled") {
-        contextManager.markBundledCatalogCurrent({ restarted: true });
-      } else {
-        contextManager.markOfficialCatalogRestarted();
-      }
-    }
-    resetAfterCodexRestart();
-    scheduleQuotaRefresh(0);
-  }
-
-  async function restartForHostHealth() {
-    restartingCodex = true;
-    try {
-      const options = await prepareLaunch();
-      if (options.preparationError) throw new Error(options.preparationError);
-      await restartCodexWithRuntimeFallback(options);
-      extraModelManager.markRestarted();
-      resetAfterCodexRestart();
-      hostHealthSession.lastHostHealthCheckAt = 0;
-      await hostHealthSession.syncHostHealth({ force: true });
-    } finally {
-      restartingCodex = false;
-    }
-  }
-
-  async function restartForConfigurationChange({ context = false } = {}) {
-    restartingCodex = true;
-    try {
-      const options = await prepareLaunch();
-      if (options.preparationError) {
-        throw new Error(
-          `模型中继准备失败，配置尚未生效：${options.preparationError}`,
-        );
-      }
-      await restartCodexWithRuntimeFallback(options);
-      extraModelManager.markRestarted();
-      if (context) contextManager.markRestarted();
-      scheduleDeepSeekBalanceRefresh();
-      resetAfterCodexRestart();
-    } finally {
-      restartingCodex = false;
-    }
-  }
-
-  function resetAfterCodexRestart() {
-    cdp?.close();
-    cdp = null;
-    targetId = null;
-    widgetSession.reset();
-    hostHealthSession.lastHostHealthCheckAt = 0;
-  }
-
-  async function refreshModelCatalogManually() {
-    restartingCodex = true;
-    try {
-      const options = await prepareLaunch({ reason: "manual", force: true });
-      if (stopped) return;
-      if (options.preparationError) throw new Error(options.preparationError);
-      const relay = options?.relay;
-      const relayRequired = Boolean(relay && !relay.expectAbsent);
-      const relayCurrent =
-        !relayRequired ||
-        (await isRelayStateCurrent(relay.statePath, relay.generation, {
-          wslNative: relay.wslNative === true,
-        }));
-      const catalogReloadRequired = options.officialCatalogChanged;
-      if (relayRequired && (catalogReloadRequired || !relayCurrent)) {
-        if (!(await isCodexRunning())) return;
-        console.log(
-          catalogReloadRequired
-            ? "[models] 检测到官方模型目录更新，正在重启 Codex 以加载最新模型"
-            : "[models] 模型中继目录版本已变化，正在重启 Codex 重新加载",
-        );
-        await restartCodexWithRuntimeFallback(options);
-        extraModelManager.markRestarted();
-        if (options.officialCatalogSource === "bundled") {
-          contextManager.markBundledCatalogCurrent({ restarted: true });
-        } else {
-          contextManager.markOfficialCatalogRestarted();
-        }
-        scheduleDeepSeekBalanceRefresh();
-        resetAfterCodexRestart();
-      } else if (options.officialCatalogError) {
-        contextManager.setError(
-          `官方模型目录刷新失败：${options.officialCatalogError}`,
-        );
-      } else if (options.officialCatalogChecked) {
-        contextManager.markOfficialCatalogCurrent();
-      } else if (options.officialCatalogSource === "bundled") {
-        contextManager.markBundledCatalogCurrent();
-      } else {
-        await contextManager.refresh({ sync: false });
-      }
-    } catch (error) {
-      throw new Error(`官方模型目录刷新失败：${error.message}`, { cause: error });
-    } finally {
-      restartingCodex = false;
-    }
-  }
-
-  function scheduleDeepSeekBalanceRefresh() {
-    clearTimeout(deepSeekBalanceTimer);
-    const target = deepSeekBalanceTarget();
-    if (stopped || !target) return;
-    deepSeekBalanceTimer = setTimeout(async () => {
-      try {
-        await target.refresh();
-      } catch (error) {
-        console.error(`[deepseek-balance] ${error.message}`);
-      } finally {
-        widgetSession.markWidgetDataDirty();
-        void widgetSession.requestWidgetUpdate().catch((error) => {
-          console.error(`[deepseek-balance] Widget 刷新失败: ${error.message}`);
-        });
-        scheduleDeepSeekBalanceRefresh();
-      }
-    }, DEEPSEEK_BALANCE_REFRESH_MS);
-  }
-
-  function deepSeekBalanceTarget() {
-    const managed = extraModelManager
-      .getViewModel()
-      .platforms.find(
-        (platform) =>
-          platform.preset === "deepseek" && platform.enabled && platform.apiKey,
-      );
-    return managed
-      ? { refresh: () => extraModelManager.refreshDeepSeekBalance() }
-      : null;
-  }
-
-  modelCatalogCoordinator.configure({
-    getExecutable: async () =>
-      (await codexRuntimeManager.getLaunchRuntime())?.executable ?? null,
-    canRunScheduledRefresh: async () =>
-      !stopped && !once && !activeAction && activeModelDetections.size === 0 &&
-      !restartingCodex && await isCodexRunning(),
-    onResult: async (result) => {
-      if (!stopped && result.officialCatalogChanged) {
-        contextManager.markOfficialCatalogAvailable();
-      }
-      widgetSession.markWidgetDataDirty();
-      await widgetSession.requestWidgetUpdate().catch((error) => {
-        console.error(`[models] Widget 刷新失败: ${error.message}`);
-      });
-    },
-  });
-
-  if (once) {
-    await runQuotaRefresh();
-  } else {
-    await wakeupManager.start();
-    accountManager.startOfficialCredentialWatch(() => {
-      void runQuotaRefresh({ repeatIfRunning: true });
-      void modelCatalogCoordinator.request({ reason: "credentials" }).catch((error) => {
-        if (!stopped) console.error(`[models] 凭据变化后的目录刷新失败: ${error.message}`);
-      });
-    });
-    void runQuotaRefresh();
-    modelCatalogCoordinator.start();
-    const balanceTarget = deepSeekBalanceTarget();
-    if (balanceTarget) {
-      void balanceTarget
-        .refresh()
-        .then(() => {
-          widgetSession.markWidgetDataDirty();
-          return widgetSession.requestWidgetUpdate();
-        })
-        .catch((error) => {
-          widgetSession.markWidgetDataDirty();
-          console.error(`[deepseek-balance] ${error.message}`);
-        });
-      scheduleDeepSeekBalanceRefresh();
-    }
-  }
-  let _loopCount = 0;
-  while (!stopped) {
-    if (
-      pendingWidgetReload &&
-      !activeAction &&
-      activeModelDetections.size === 0 &&
-      !restartingCodex &&
-      !modelCatalogCoordinator.busy
-    ) {
-      widgetReloading = true;
-      try {
-        await widgetSession.whenIdle().catch(() => {});
-        const next = pendingWidgetReload;
-        pendingWidgetReload = null;
-        widget = next.widget;
-        appDisplayVersion = `${next.version}.dev`;
-        widgetSession.reset();
-      } finally {
-        widgetReloading = false;
-      }
-    }
-    _loopCount++;
-    debugLog(
-      `[DEBUG] loop#${_loopCount} cdp=${!!cdp} cdp.isConnected=${cdp?.isConnected} restartingCodex=${restartingCodex} hasSeenCodexProcess=${hasSeenCodexProcess} stopped=${stopped} deadline=${Date.now() >= startupDeadline}`,
-    );
-    if (
-      launchRecoveryRequested &&
-      !activeAction &&
-      activeModelDetections.size === 0 &&
-      !restartingCodex &&
-      !modelCatalogCoordinator.busy
-    ) {
-      launchRecoveryRequested = false;
-      restartingCodex = true;
-      try {
-        const restarted = await recoverLaunch();
-        if (restarted) {
-          extraModelManager.markRestarted();
-          resetAfterCodexRestart();
-        }
-      } catch (error) {
-        console.error(`[lifecycle] Codex 启动状态恢复失败: ${error.message}`);
-      } finally {
-        restartingCodex = false;
-      }
-    }
-    if (!cdp?.isConnected && !restartingCodex) {
-      const codexRunning = await isCodexRunning();
-      debugLog(`[DEBUG] loop#${_loopCount} isCodexRunning=${codexRunning}`);
-      if (codexRunning) {
-        hasSeenCodexProcess = true;
-      } else if (hasSeenCodexProcess || Date.now() >= startupDeadline) {
-        console.log("[lifecycle] Codex 已退出，注入器同步停止");
-        await stopAndExit();
-        break;
-      }
-    }
-    try {
-      await hostHealthSession.syncHostHealth();
-      const visibleTask = hostHealthSession.selectedTask;
-      tokenUsageManager.setViewThread?.(
-        visibleTask?.hostId === "local" ? visibleTask.threadId : null,
-      );
-      syncAsyncAccountOperation();
-      debugLog(`[DEBUG] loop#${_loopCount} calling connectAndInject...`);
-      const injected = await connectAndInject();
-      debugLog(`[DEBUG] loop#${_loopCount} injected=${injected}`);
-      if (
-        injected &&
-        !activeAction &&
-        !restartingCodex &&
-        !modelCatalogCoordinator.busy
-      ) {
-        const actions = await cdp.evaluate(
-          widget.widgetDrainActionsExpression(),
-        );
-        if (Array.isArray(actions) && actions.length > 0) {
-          activeAction = (async () => {
-            await modelCatalogCoordinator.whenIdle();
-            for (const action of actions) {
-              if (action.type !== "extra-model-detect") {
-                await startAction(action);
-                continue;
-              }
-              const pending = startAction(action).finally(() => {
-                activeModelDetections.delete(pending);
-                widgetSession.markWidgetDataDirty();
-                void widgetSession
-                  .requestWidgetUpdate()
-                  .catch((error) =>
-                    console.error(`[widget] 检测后刷新失败: ${error.message}`),
-                  );
-              });
-              activeModelDetections.add(pending);
-            }
-          })().finally(() => {
-            activeAction = null;
-            widgetSession.markWidgetDataDirty();
-            void widgetSession.requestWidgetUpdate().catch((error) => {
-              console.error(`[widget] 操作后刷新失败: ${error.message}`);
-            });
-          });
-        }
-      }
-      if (injected && once) break;
-    } catch (error) {
-      if (once) throw error;
-      const message = error?.message ?? String(error);
-      const now = Date.now();
-      debugLog(`[DEBUG] loop#${_loopCount} catch: ${message}`);
-      if (
-        message !== lastInjectionError ||
-        now - lastInjectionErrorAt >= INJECTION_ERROR_LOG_INTERVAL_MS
-      ) {
-        console.error(`[injector] 连接或注入失败: ${message}`);
-        lastInjectionError = message;
-        lastInjectionErrorAt = now;
-      }
-      cdp?.close();
-      cdp = null;
-      targetId = null;
-      widgetSession.reset();
-    }
-    await delay(TARGET_POLL_MS);
-  }
-
-  if (once) {
-    stop();
-    await tokenUsageManager.flush().catch((error) => {
-      console.error(`[token-usage] 保存缓存失败: ${error.message}`);
-    });
-    await modelRouterClosePromise;
-    return accountManager.getViewModel();
-  }
-  stop();
-  await tokenUsageManager.flush().catch((error) => {
-    console.error(`[token-usage] 保存缓存失败: ${error.message}`);
-  });
-  await modelRouterClosePromise;
 }
-
-function authenticationRecoveryUsesOfficialLogin(recovery) {
-  return recovery?.kind === "login";
-}
-
-export { DEFAULT_PORT, authenticationRecoveryUsesOfficialLogin };

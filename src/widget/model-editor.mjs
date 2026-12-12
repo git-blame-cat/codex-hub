@@ -20,7 +20,7 @@ function createModelEditor({ state, renderModelDetectionProgress, renderExtraMod
         <button class="btn extra-model-detect" type="button" ${editable ? "" : "disabled"}>检测此模型（消耗 Token）</button>${renderModelDetectionProgress(model)}
         ${renderExtraModelReasoning(model, editable)}
       </div>`).join("")}</div>
-      <div class="provider-warning">Key 保存在 ${escapeHtml(state.data.extraModels?.settingsPath ?? "本地 extra-model-settings.json")}；不写入系统安全存储。保存不会执行检测；可以手动填写参数，重启 Codex 后生效。</div>
+      <div class="provider-warning">Key 保存在 ${escapeHtml(state.data.extraModels?.settingsPath ?? "本地 extra-model-settings.json")}；不写入系统安全存储。保存不会执行检测；可以手动填写参数，下次打开该平台生效。</div>
       <div class="provider-actions">${platform.id ? '<button class="btn extra-platform-remove" type="button">删除平台</button>' : ""}<button class="btn extra-platform-cancel" type="button">取消</button><button class="btn primary" type="submit" ${editable ? "" : "disabled"}>保存配置</button></div>
     </form>`;
   }
@@ -35,7 +35,7 @@ function createModelEditor({ state, renderModelDetectionProgress, renderExtraMod
       <div class="provider-field"><label>DeepSeek API Key（本地明文保存并完整回显）</label><input class="provider-key" name="apiKey" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(platform.apiKey ?? "")}" placeholder="sk-..." ${editable ? "" : "disabled"}></div>
       <div class="preset-platform-note"><span>官方地址：${escapeHtml(platform.baseUrl)}</span><span>模型列表由 DeepSeek 官方 /models 接口读取；各模型可独立检测，也可手动配置；上下文按 K 填写。</span><span>${refreshed}</span></div>
       ${renderDeepSeekModelPicker(models, editable)}
-      <div class="provider-warning">保存不读取模型列表，也不执行检测。点击模型下的检测按钮才消耗 Token；检测结果填入后仍需保存。Key 保存在 ${escapeHtml(state.data.extraModels?.settingsPath ?? "本地 extra-model-settings.json")}。保存后等待重启 Codex 生效。</div>
+      <div class="provider-warning">保存不读取模型列表，也不执行检测。点击模型下的检测按钮才消耗 Token；检测结果填入后仍需保存。Key 保存在 ${escapeHtml(state.data.extraModels?.settingsPath ?? "本地 extra-model-settings.json")}。下次打开该平台生效。</div>
       <div class="provider-actions"><button class="btn preset-model-refresh" type="button" ${editable ? "" : "disabled"}>读取最新模型</button><button class="btn extra-platform-cancel" type="button">取消</button><button class="btn primary" type="submit" ${editable ? "" : "disabled"}>保存配置</button></div>
     </form>`;
   }
@@ -66,10 +66,10 @@ function createModelEditor({ state, renderModelDetectionProgress, renderExtraMod
     </div></details>`;
   }
 
-  function readExtraModelSettings(row, model, forSave = false) {
+  function readExtraModelSettings(row, model) {
     const settings = row?.querySelector(".extra-model-settings");
-    if (!settings || !settings.dataset.changed &&
-      (!forSave || ["verified", "manual", "legacy"].includes(model?.compatibility?.status))) return model;
+    // 仅手动修改参数才生成手工配置。改 Key 后保存不能把旧检测的选项重新标为可信。
+    if (!settings?.dataset.changed) return model;
     const value = name => settings.querySelector(`[name="${name}"]`)?.value;
     const checked = name => Boolean(settings.querySelector(`[name="${name}"]`)?.checked);
     const protocol = value("modelProtocol");
@@ -102,7 +102,7 @@ function createModelEditor({ state, renderModelDetectionProgress, renderExtraMod
     };
   }
 
-  function readExtraPlatformForm(form, forSave = false) {
+  function readExtraPlatformForm(form) {
     if (!form) return state.extraPlatformDraft;
     if (form.dataset.platformPreset === "deepseek") {
       const selected = new Set([...form.querySelectorAll('[name="presetModel"]:checked')]
@@ -118,7 +118,7 @@ function createModelEditor({ state, renderModelDetectionProgress, renderExtraMod
         apiKey: form.querySelector('[name="apiKey"]')?.value ?? "",
         enabled: Boolean(form.querySelector('[name="enabled"]')?.checked),
         models: (state.extraPlatformDraft?.models ?? []).map((model, index) => ({
-          ...readExtraModelSettings(form.querySelector(`[data-model-index="${index}"]`), model, forSave),
+          ...readExtraModelSettings(form.querySelector(`[data-model-index="${index}"]`), model),
           selected: selected.has(model.id),
           contextWindow: contexts.get(model.id) ?? model.contextWindow,
         })),
@@ -126,12 +126,13 @@ function createModelEditor({ state, renderModelDetectionProgress, renderExtraMod
     }
     return {
       id: form.dataset.platformId ?? "",
+      revision: state.extraPlatformDraft?.revision ?? 0,
       name: form.querySelector('[name="name"]')?.value ?? "",
       baseUrl: form.querySelector('[name="baseUrl"]')?.value ?? "",
       apiKey: form.querySelector('[name="apiKey"]')?.value ?? "",
       enabled: Boolean(form.querySelector('[name="enabled"]')?.checked),
       models: [...form.querySelectorAll(".extra-model-row")].map((row, index) => ({
-        ...readExtraModelSettings(row, state.extraPlatformDraft?.models?.[index] ?? blankExtraModel(), forSave),
+        ...readExtraModelSettings(row, state.extraPlatformDraft?.models?.[index] ?? blankExtraModel()),
         id: row.querySelector('[name="modelId"]')?.value ?? "",
         displayName: row.querySelector('[name="displayName"]')?.value ?? "",
         contextWindow: contextKToTokens(row.querySelector('[name="contextWindow"]')?.value),
@@ -165,7 +166,8 @@ wrap.querySelector(".preset-model-refresh")?.addEventListener("click", (event) =
       const platform = readExtraPlatformForm(extraPlatformForm);
       setExtraPlatformDraft(platform);
       event.currentTarget.disabled = true;
-      enqueue({ type: "extra-platform-models-refresh", platform });
+      const id = enqueue({ type: "extra-platform-models-refresh", platform });
+      state.modelDiscoveryRequest = { id, draft: platform };
       showExtraModelOperation({
         message: "正在读取 DeepSeek 可用模型",
         platformId: platform.id,
@@ -173,6 +175,7 @@ wrap.querySelector(".preset-model-refresh")?.addEventListener("click", (event) =
       });
     });
 extraPlatformForm?.addEventListener("input", (event) => {
+      state.dirty.add(state.extraPlatformDraft?.id);
       const settings = event.target.closest(".extra-model-settings");
       if (settings) settings.dataset.changed = "true";
       const draft = readExtraPlatformForm(extraPlatformForm);
@@ -189,7 +192,7 @@ extraPlatformForm?.addEventListener("input", (event) => {
         draft.models = draft.models.map((model, index) => changedIndex != null && index !== changedIndex ? model : {
           ...model, configurationUnsaved: true, lastDetection: null,
           compatibility: model.compatibility?.status === "verified" ? { ...model.compatibility,
-            status: "manual", checkedAt: null, probeVersion: 0, targetFingerprint: null, codexConformance: "inconclusive" }
+            status: "pending", capabilities: null, supportsImage: false, checkedAt: null, probeVersion: 0, targetFingerprint: null, codexConformance: "inconclusive" }
             : model.compatibility,
         });
       }
@@ -212,6 +215,7 @@ extraPlatformForm?.addEventListener("change", (event) => {
     });
 wrap.querySelector(".extra-model-add")?.addEventListener("click", () => {
       const draft = readExtraPlatformForm(extraPlatformForm);
+      state.dirty.add(draft.id);
       draft.models.push(blankExtraModel());
       setExtraPlatformDraft(draft);
       render();
@@ -221,6 +225,7 @@ wrap.querySelectorAll(".extra-model-remove").forEach((button) => button.addEvent
       const index = Number(button.closest(".extra-model-row")?.dataset.modelIndex);
       if (Number.isInteger(index) && draft.models.length > 1) {
         forgetModelDetection(draft.id, draft.models[index]?.id);
+        state.dirty.add(draft.id);
         draft.models.splice(index, 1);
       }
       setExtraPlatformDraft(draft);
@@ -228,6 +233,7 @@ wrap.querySelectorAll(".extra-model-remove").forEach((button) => button.addEvent
     }));
 wrap.querySelector(".extra-platform-cancel")?.addEventListener("click", () => {
       forgetModelDetection(state.extraPlatformDraft?.id);
+      state.dirty.delete(state.extraPlatformDraft?.id);
       state.extraPlatformDrafts.delete(state.extraPlatformDraft?.id);
       state.extraModelOperationDraft = null;
       setExtraPlatformDraft(null);
@@ -235,7 +241,14 @@ wrap.querySelector(".extra-platform-cancel")?.addEventListener("click", () => {
     });
 extraPlatformForm?.addEventListener("submit", (event) => {
       event.preventDefault();
-      const platform = readExtraPlatformForm(event.currentTarget, true);
+      const platform = readExtraPlatformForm(event.currentTarget);
+      const old = state.data.extraModels.platforms.find(p => p.id === platform.id);
+      if (old?.enabled && (!platform.enabled || !platform.apiKey.trim()) &&
+          !window.confirm("停用会中断此平台的在途请求，已发送的请求仍可能计费。确定继续？")) return;
+      if (old?.apiKey && !platform.apiKey.trim()) {
+        platform.enabled = false;
+        event.currentTarget.querySelector('[name="enabled"]').checked = false;
+      }
       setExtraPlatformDraft(platform);
       const requestId = crypto.randomUUID();
       state.extraPlatformSaveRequest = { requestId, draft: platform, snapshot: JSON.stringify(platform.models) };
@@ -249,8 +262,9 @@ extraPlatformForm?.addEventListener("submit", (event) => {
     });
 wrap.querySelector(".extra-platform-remove")?.addEventListener("click", () => {
       const platform = readExtraPlatformForm(extraPlatformForm);
-      if (!window.confirm(`确定删除 ${platform.name || "该平台"}、其全部模型和本地 API Key？删除结果将在重启 Codex 后生效。`)) return;
-      enqueue({ type: "extra-platform-remove", platformId: platform.id });
+      if (!window.confirm(`确定删除 ${platform.name || "该平台"}、其全部模型和本地 API Key？停用会中断该平台在途请求。`)) return;
+      state.removingPlatform = platform.id;
+      enqueue({ type: "extra-platform-remove", platformId: platform.id, revision: platform.revision });
     });
 }
 

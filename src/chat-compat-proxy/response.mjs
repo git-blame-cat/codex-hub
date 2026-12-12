@@ -205,8 +205,8 @@ class ChatResponseState {
     const terminalEvent = status === "incomplete"
       ? "response.incomplete"
       : "response.completed";
-    writeSse(response, terminalEvent, { type: terminalEvent, response: completed });
     this.onCompleted(completed);
+    writeSse(response, terminalEvent, { type: terminalEvent, response: completed });
     this.finished = true;
   }
 
@@ -298,9 +298,15 @@ function chatUsage(value) {
   if (!value || typeof value !== "object") return null;
   const inputTokens = Number(value.prompt_tokens ?? value.input_tokens ?? 0);
   const outputTokens = Number(value.completion_tokens ?? value.output_tokens ?? 0);
-  const cachedTokens = Number(value.prompt_tokens_details?.cached_tokens ?? value.input_tokens_details?.cached_tokens ?? 0);
+  const cachedTokens = Number(value.prompt_tokens_details?.cached_tokens ?? value.input_tokens_details?.cached_tokens ?? value.prompt_cache_hit_tokens ?? 0);
   const reasoningTokens = Number(value.completion_tokens_details?.reasoning_tokens ?? value.output_tokens_details?.reasoning_tokens ?? 0);
   return {
+    [Symbol.for("cqi.presence")]: {
+      input: (value.prompt_tokens ?? value.input_tokens) != null,
+      output: (value.completion_tokens ?? value.output_tokens) != null,
+      cached: (value.prompt_tokens_details?.cached_tokens ?? value.input_tokens_details?.cached_tokens ?? value.prompt_cache_hit_tokens) != null,
+      reasoning: (value.completion_tokens_details?.reasoning_tokens ?? value.output_tokens_details?.reasoning_tokens) != null,
+    },
     input_tokens: Number.isFinite(inputTokens) ? inputTokens : 0,
     input_tokens_details: { cached_tokens: Number.isFinite(cachedTokens) ? cachedTokens : 0 },
     output_tokens: Number.isFinite(outputTokens) ? outputTokens : 0,

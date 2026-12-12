@@ -1,9 +1,9 @@
 import { recordToolExecution, simplifyToolExecutionRecord } from "../tool-executions.mjs";
 import { positiveNumber, nonEmptyString, parseTimestamp } from "./contract.mjs";
-import { emptyTurn, prepareRolloutUsageTurn, markUsageResponse, enqueuePendingUsageRecord, consumePendingUsageRecord, addUsage, fillUnknownSegmentModels, setTurnModel, normalizeRolloutUsage } from "./turns.mjs";
-import { recordGenerationUsage } from "./generation.mjs";
+import { finishOutput, recordOutputItem } from "./generation.mjs";
+import { emptyTurn, addUsage, fillUnknownSegmentModels, setTurnModel, normalizeRolloutUsage } from "./turns.mjs";
 
-function processRolloutRecord(record, state, { turns, markDirty }) {
+function processRolloutRecord(record, state, turns) {
     const execution = record.toolExecution ?? (record.type === "tool_execution_record"
       ? record.payload
       : simplifyToolExecutionRecord(record, state.currentTurnId));
@@ -14,7 +14,6 @@ function processRolloutRecord(record, state, { turns, markDirty }) {
         recordToolExecution(turn.toolExecutionLedger, execution);
         if (!turn.rolloutPath) turn.rolloutPath = state.path;
         turns.set(turn.turnId, turn);
-        markDirty();
       }
     }
     if (record.type === "turn_context" && record.payload?.turn_id) {
@@ -28,55 +27,45 @@ function processRolloutRecord(record, state, { turns, markDirty }) {
       fillUnknownSegmentModels(turn, model, "turn-context");
       if (turn.source === "rollout") turn.updatedAt = parseTimestamp(record.timestamp);
       turns.set(turn.turnId, turn);
-      markDirty();
     }
     if (record.type === "response_item") {
       const turnId = record.payload?.internal_chat_message_metadata_passthrough?.turn_id;
       if (turnId) state.currentTurnId = String(turnId);
     }
+    const active = turns.get(state.currentTurnId);
+    if (active) recordOutputItem(active, record);
     if (record.type === "token_usage_record") {
       const turnId = nonEmptyString(record.payload?.turn_id);
       const responseId = nonEmptyString(record.payload?.response_id);
       const usage = normalizeRolloutUsage(record.payload?.usage);
       if (!turnId || !responseId || !usage) return;
       state.currentTurnId = turnId;
-      enqueuePendingUsageRecord(state, turnId, responseId, usage);
       const existing = turns.get(turnId);
       const turn = existing ?? emptyTurn(turnId, state.threadId, "rollout", state.path);
-      // Unkeyed app-server notifications are a provisional live view. Once an
-      // exact response ledger exists, rebuild from that ledger regardless of
-      // provider or model so historical notifications cannot hide compaction.
-      prepareRolloutUsageTurn(turn);
+      // 响应摘要已在同一笔账目事务中占用，累计值不再参与入账。
       if (!turn.rolloutPath) turn.rolloutPath = state.path;
-      const model = turn.model || state.threadModel;
+      const model = nonEmptyString(record.payload.model) ?? (turn.model || state.threadModel);
       if (model) {
         setTurnModel(turn, model, turn.modelSource || "thread-settings");
         fillUnknownSegmentModels(turn, model, turn.modelSource || "thread-settings");
       }
-      const cumulativeTotal = positiveNumber(record.payload?.turn_token_usage?.total_tokens);
-      const previousResponseTotal = positiveNumber(turn.responseCumulativeTotalTokens);
-      // Response identity is authoritative. The cumulative figure is only a
-      // display watermark: auxiliary and rollout ledgers can use independent
-      // baselines, so comparing them would discard a valid newer response.
-      if (markUsageResponse(turn, responseId)) {
-        addUsage(turn, usage, turn.model || model, turn.modelSource);
-        recordGenerationUsage(turn, usage, responseId);
+      addUsage(turn, usage, model, "usage");
+      turn.generationDetails.push({
+        sequence: turn.generationDetails.length + 1, responseId, model,
+        timing: finishOutput(turn, record.payload.usage),
+        inputTokens: usage.input_tokens, outputTokens: usage.output_tokens,
+        totalTokens: usage.total_tokens, cachedInputTokens: usage.cached_input_tokens,
+      });
+      // 只有从第一轮开始跟踪的会话才显示客户端的会话累计值。
+      if (state.meta.showCumulative) {
+        turn.cumulativeTotalTokens = positiveNumber(record.payload.thread_token_usage?.total_tokens);
       }
-      turn.responseCumulativeTotalTokens = Math.max(
-        previousResponseTotal,
-        cumulativeTotal,
-      );
-      turn.cumulativeTotalTokens = Math.max(
-        positiveNumber(turn.cumulativeTotalTokens),
-        cumulativeTotal,
-      );
       if (!turn.startedAt) turn.startedAt = parseTimestamp(record.timestamp);
       turn.updatedAt = Math.max(
         positiveNumber(turn.updatedAt),
         parseTimestamp(record.timestamp),
       );
       turns.set(turnId, turn);
-      markDirty();
       return;
     }
     if (record.type !== "event_msg") return;
@@ -90,7 +79,6 @@ function processRolloutRecord(record, state, { turns, markDirty }) {
       if (currentTurn && !currentTurn.completed) {
         setTurnModel(currentTurn, model, "thread-settings");
         fillUnknownSegmentModels(currentTurn, model, "thread-settings");
-        markDirty();
       }
       return;
     }
@@ -110,7 +98,6 @@ function processRolloutRecord(record, state, { turns, markDirty }) {
       setTurnModel(turn, model, "thread-settings");
       fillUnknownSegmentModels(turn, model, "thread-settings");
       turns.set(turnId, turn);
-      markDirty();
       return;
     }
 
@@ -124,104 +111,32 @@ function processRolloutRecord(record, state, { turns, markDirty }) {
         turn.status = record.payload.reason === "interrupted" ? "interrupted" : "failed";
         turn.completed = true;
         turn.updatedAt = parseTimestamp(record.timestamp);
-        markDirty();
         return;
       }
       turn.completed = true;
       turn.status = record.payload.reason === "interrupted" ? "interrupted" : "failed";
       turn.updatedAt = parseTimestamp(record.timestamp);
-      markDirty();
       return;
     }
 
     if (!state.currentTurnId) return;
 
     if (record.payload?.type === "token_count") {
-      const last = normalizeRolloutUsage(record.payload.info?.last_token_usage);
-      if (!last) return;
-      const existing = turns.get(state.currentTurnId);
-      const incomingTotal = positiveNumber(
-        record.payload.info?.total_token_usage?.total_tokens,
-      );
-      const pairedUsageRecord = consumePendingUsageRecord(
-        state,
-        state.currentTurnId,
-        last,
-      );
-      if (pairedUsageRecord) {
-        const turn = existing ?? emptyTurn(
-          state.currentTurnId,
-          state.threadId,
-          "rollout",
-          state.path,
-        );
-        prepareRolloutUsageTurn(turn);
-        turn.rolloutTokenCountTotalTokens = Math.max(
-          positiveNumber(turn.rolloutTokenCountTotalTokens),
-          incomingTotal,
-        );
-        turn.cumulativeTotalTokens = Math.max(
-          positiveNumber(turn.cumulativeTotalTokens),
-          incomingTotal,
-        );
-        const modelContextWindow = positiveNumber(record.payload.info?.model_context_window);
-        if (modelContextWindow > 0) turn.modelContextWindow = modelContextWindow;
-        turn.updatedAt = Math.max(
-          positiveNumber(turn.updatedAt),
-          parseTimestamp(record.timestamp),
-        );
-        turns.set(turn.turnId, turn);
-        markDirty();
-        return;
-      }
-      if (existing?.source === "event" && !existing.rolloutUsageFallback) {
-        // Router usage is recorded directly, or its event is still buffered.
-        // Leave summary watermarks untouched so the later event is not lost.
-        // Rollout-only history can still contain independent legacy summaries.
-        const modelContextWindow = positiveNumber(record.payload.info?.model_context_window);
-        if (modelContextWindow > 0) existing.modelContextWindow = modelContextWindow;
-        markDirty();
-        return;
-      }
-      const turn = existing ?? emptyTurn(
-        state.currentTurnId,
-        state.threadId,
-        "rollout",
-        state.path,
-      );
-      prepareRolloutUsageTurn(turn);
-      const previousRolloutTotal = positiveNumber(turn.rolloutTokenCountTotalTokens);
-      if (incomingTotal > 0 && incomingTotal <= previousRolloutTotal) {
-        // Rollout can repeat the same cumulative token_count record, and a
-        // continued task can expose an overlapping record in another file.
-        // Treat the cumulative total as the common deduplication watermark.
-        const modelContextWindow = positiveNumber(record.payload.info?.model_context_window);
-        if (modelContextWindow > 0) turn.modelContextWindow = modelContextWindow;
-        turns.set(turn.turnId, turn);
-        markDirty();
-        return;
-      }
-      addUsage(turn, last, turn.model, turn.modelSource);
-      recordGenerationUsage(turn, last);
-      turn.rolloutTokenCountTotalTokens = Math.max(previousRolloutTotal, incomingTotal);
-      turn.cumulativeTotalTokens = Math.max(
-        positiveNumber(turn.cumulativeTotalTokens),
-        incomingTotal,
-      );
-      turn.modelContextWindow = positiveNumber(record.payload.info?.model_context_window);
-      turn.updatedAt = parseTimestamp(record.timestamp);
-      turns.set(turn.turnId, turn);
-      markDirty();
+      // 累计值只作上下文参考，不能与逐响应流水相加。
+      const turn = turns.get(state.currentTurnId);
+      if (turn) turn.modelContextWindow = positiveNumber(record.payload.info?.model_context_window);
       return;
     }
-
     if (record.payload?.type === "task_complete") {
       const turn = turns.get(state.currentTurnId);
       if (!turn) return;
       turn.completed = true;
       turn.status = "completed";
+      turn.firstTokenLatencyMs = positiveNumber(record.payload.time_to_first_token_ms) || null;
+      turn.firstTokenLatencyTotalMs = turn.firstTokenLatencyMs ?? 0;
+      turn.firstTokenLatencySamples = turn.firstTokenLatencyMs ? 1 : 0;
+      turn.durationMs = positiveNumber(record.payload.duration_ms) || null;
       turn.updatedAt = parseTimestamp(record.timestamp);
-      markDirty();
     }
   }
 

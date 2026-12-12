@@ -19,7 +19,6 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
       popover.style.removeProperty("height");
     }
     positionPanelHorizontal(wrap, popover);
-    positionHostHealthFlyout(wrap, popover);
   }
 
   function positionPanelHorizontal(wrap, popover) {
@@ -30,21 +29,6 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
     } else {
       popover.style.removeProperty("left");
     }
-  }
-
-  function positionHostHealthFlyout(wrap, popover = wrap.querySelector(".quota-popover")) {
-    const flyout = wrap.querySelector(".host-health-flyout");
-    if (!popover || !flyout) return;
-    if (!flyout.matches(":popover-open")) flyout.showPopover();
-    const edge = 12;
-    const gap = 10;
-    const panelBounds = popover.getBoundingClientRect();
-    const width = flyout.getBoundingClientRect().width;
-    const top = Math.max(edge, Math.min(Math.round(panelBounds.top), window.innerHeight - edge * 2));
-    const left = Math.max(edge, Math.min(panelBounds.right + gap, window.innerWidth - width - edge));
-    flyout.style.left = `${Math.round(left)}px`;
-    flyout.style.top = `${top}px`;
-    flyout.style.maxHeight = `${Math.max(0, Math.floor(window.innerHeight - top - edge))}px`;
   }
 
   function captureDetailPanelBaseSize(wrap) {
@@ -162,10 +146,6 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
     };
     state.pinned = false;
     state.dismissed = true;
-    state.hostHealthDetailsThread = null;
-    const healthFlyout = wrap?.querySelector(".host-health-flyout");
-    healthFlyout?.hidePopover();
-    healthFlyout?.remove();
     cancelDetailPanelResize();
     state.detailPanelSize = null;
     wrap?.classList.remove("is-open");
@@ -174,51 +154,18 @@ function createPanel({ calculateMaxHeight, state, render, enqueue, ACCOUNT_TOOLT
 
   function bindGeneralEvents(wrap) {
 bindDetailPanelResize(wrap);
-wrap.querySelector(".app-update-open")?.addEventListener("click", (event) => {
-  if (state.appUpdateOpening || state.data.appUpdate?.opening) return;
-  state.appUpdateRequestId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  state.appUpdateOpening = true;
-  enqueue({ type: "app-update-open", requestId: state.appUpdateRequestId });
-  render({ background: true });
-});
-for (const name of ["recheck", "reload", "diagnose"]) {
-  wrap.querySelectorAll(`.host-health-${name}`).forEach(button => button.addEventListener("click", (event) => {
-    event.currentTarget.disabled = true;
-    enqueue({ type: `host-health-${name}`, threadId: state.data.hostHealth?.threadId,
-      sessionId: state.data.hostHealth?.sessionId });
-  }));
-}
-for (const selector of [".host-health-details", ".host-health-status"]) {
-  wrap.querySelector(selector)?.addEventListener("click", () => {
-    const key = state.data.hostHealth?.threadId ?? "global";
-    state.hostHealthDetailsThread = state.hostHealthDetailsThread === key ? null : key;
-    render({ background: true });
-  });
-}
-wrap.querySelector(".host-health-flyout-close")?.addEventListener("click", () => {
-  state.hostHealthDetailsThread = null;
-  render({ background: true });
-});
+wrap.querySelector(".app-update-open")?.addEventListener("click", () => enqueue({ type: "app-update-check" }));
+wrap.querySelector(".silent-update")?.addEventListener("change", event => enqueue({ type: "app-update-toggle", enabled: event.target.checked }));
+wrap.querySelector(".update-install")?.addEventListener("click", () => enqueue({ type: "app-update-install" }));
+wrap.querySelectorAll(".instance-open").forEach(button => button.addEventListener("click", () =>
+  enqueue({ type: "instance-open", platformId: button.dataset.instance })));
 wrap.querySelectorAll(".safe-restart").forEach((button) => {
   button.addEventListener("click", (event) => {
     if (state.safeRestartForcing || state.data.safeRestart?.phase === "restarting") return;
-    const waiting = state.safeRestartRequested || state.data.safeRestart?.phase === "waiting";
-    if (waiting) {
-      if (!window.confirm("当前仍有任务未结束或历史尚未落盘。\n\n确定强制重启 Codex？这可能中断正在运行的任务，且最后一轮内容可能来不及保存。")) return;
-      state.safeRestartRequested = false;
-      state.safeRestartForcing = true;
-      event.currentTarget.disabled = true;
-      enqueue({ type: "safe-restart-force" });
-      return;
-    }
-    state.safeRestartRequested = true;
+    if (!window.confirm("仅重启当前平台，存在活动任务时将取消。确定继续？")) return;
     enqueue({ type: "safe-restart" });
   });
 });
-wrap.querySelector(".host-health-open-logs")?.addEventListener("click", (event) => {
-      event.currentTarget.disabled = true;
-      enqueue({ type: "host-health-open-logs" });
-    });
 wrap.querySelectorAll("[data-account-tooltip]").forEach((button) => {
       button.addEventListener("pointerenter", () => scheduleAccountTooltip(button));
       button.addEventListener("focus", () => scheduleAccountTooltip(button));
@@ -240,7 +187,7 @@ chip?.addEventListener("click", () => {
       state.pinned = true;
       wrap.classList.remove("is-dismissed");
       wrap.classList.add("is-open");
-      if (state.data.appUpdate) enqueue({ type: "app-update-check" });
+      enqueue({ type: "panel-open" });
       if (state.panelRefreshPending) render({ background: true });
       positionPopover(wrap);
       const scroller = wrap.querySelector(".panel-scroll");

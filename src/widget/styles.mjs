@@ -4,8 +4,8 @@ const WIDGET_STYLES = {
       flex: 1 1 auto;
       min-width: 0;
     }
-    /* The rail usage menu is separate from the legacy footer entry. */
-    [data-app-navigation-rail="true"] button[aria-haspopup="menu"]:is([aria-label="用量"], [aria-label="Usage" i]) {
+    /* 官方用量菜单会随导航布局在竖栏和展开侧栏间切换。 */
+    :is([data-app-navigation-rail="true"], #app-shell-sidebar) button[aria-haspopup="menu"]:is([aria-label="用量"], [aria-label="Usage" i]) {
       display: none !important;
     }
     button[aria-label*="语音聊天"],
@@ -185,6 +185,12 @@ const WIDGET_STYLES = {
       flex: 0 0 26px; width: 26px; height: 26px; padding: 0; line-height: 1;
     }
     .accounts-head .icon-btn svg { display: block; width: 12px; height: 12px; flex: 0 0 auto; }
+    .instance-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin: 0 0 8px; font-size: 11px; line-height: 16px; }
+    .instance-switch > * { min-width: 0; padding: 4px 8px; border: 0; border-radius: 6px; overflow-wrap: anywhere; }
+    .instance-switch [aria-current] { background: rgba(128,128,128,.13); font-weight: 600; }
+    .instance-open { appearance: none; background: transparent; color: inherit; opacity: .73; cursor: pointer; }
+    .instance-open:hover, .instance-open:focus-visible { background: rgba(128,128,128,.1); opacity: 1; }
+    .instance-notice { margin: 0 0 8px; font-size: 11px; line-height: 16px; overflow-wrap: anywhere; opacity: .8; }
     .account-list { display: grid; gap: 8px; }
     .account-card { padding: 11px 12px; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; background: rgba(255,255,255,.025); }
     .account-card.current { border-color: rgba(217,184,255,.33); background: rgba(217,184,255,.055); }
@@ -269,8 +275,8 @@ const WIDGET_STYLES = {
     .migration-account-row input { width: auto; margin: 0; }
     .migration-account-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
     .migration-account-state { color: var(--token-text-secondary, #aaaab5); font-size: 10px; white-space: nowrap; }
-    .migration-current-note { padding: 8px 9px; border-radius: 9px; color: #e5b86a; background: rgba(229,184,106,.08); font-size: 10px; line-height: 15px; }
-    .migration-actions { display: flex; justify-content: flex-end; }
+    .migration-current-note { color: var(--token-text-secondary, #aaaab5); font-size: 10px; line-height: 15px; }
+    .migration-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
     details { grid-column: 1 / -1; border: 1px solid rgba(255,255,255,.07); border-radius: 9px; }
     summary { cursor: pointer; padding: 7px 9px; color: var(--token-text-secondary, #aaaab5); font-size: 11px; }
     form { display: grid; gap: 7px; padding: 0 9px 9px; }

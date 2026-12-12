@@ -1,193 +1,4 @@
-import { assignOutputPhaseSpeed, generationSpeedWindow, normalizeOutputPhases } from "../generation-speed.mjs";
-import { MIN_GENERATION_METRICS_VERSION } from "../relay-contract.mjs";
-import { positiveNumber, positiveInteger, nonEmptyString, nonNegativeNumberOrNull, MAX_PENDING_GENERATION_RECORDS } from "./contract.mjs";
-
-function resetGenerationUsageAttribution(turn) {
-  turn.outputSpeed = null;
-  turn.outputGenerationDurationMs = 0;
-  turn.outputGenerationTokens = 0;
-  turn.pendingGenerationUsages = [];
-  turn.pendingGenerationSamples = [];
-  for (const detail of Array.isArray(turn.generationDetails) ? turn.generationDetails : []) {
-    const hasNonTextOutput = detail.outputSpeedUnavailableReason === "unattributed-output";
-    detail.outputSpeed = null;
-    detail.outputGenerationTokens = 0;
-    assignOutputPhaseSpeed(detail, null);
-    const sample = {
-      responseId: nonEmptyString(detail.responseId),
-      hasVisibleText: Boolean(detail.hasVisibleText),
-      hasNonTextOutput,
-      generationDurationMs: positiveNumber(detail.generationDurationMs),
-      ...outputPhaseFields(detail),
-      detailSequence: positiveInteger(detail.sequence),
-    };
-    detail.outputSpeedUnavailableReason = generationSpeedWindow(sample).reason;
-    turn.pendingGenerationSamples.push(sample);
-  }
-  trimGenerationQueue(turn.pendingGenerationSamples);
-}
-
-function recordGenerationSample(turn, value) {
-  if (!value || typeof value !== "object") return;
-  const textPhases = normalizeTextPhases(value.textPhases);
-  const networkLatency = normalizeNetworkLatency(value.networkLatency);
-  const hasVisibleText = Boolean(value.hasVisibleText) || textPhases.length > 0;
-  const hasNonTextOutput = Boolean(value.hasNonTextOutput);
-  const derivedFirstTokenLatencyMs = textPhases.reduce(
-    (minimum, phase) => Math.min(minimum, positiveNumber(phase.startLatencyMs) || Infinity),
-    Infinity,
-  );
-  const firstTokenLatencyMs = positiveNumber(value.firstTokenLatencyMs) ||
-    (Number.isFinite(derivedFirstTokenLatencyMs) ? derivedFirstTokenLatencyMs : 0);
-  const derivedGenerationDurationMs = textPhases.reduce(
-    (total, phase) => total + positiveNumber(phase.durationMs),
-    0,
-  );
-  const generationDurationMs = positiveNumber(value.generationDurationMs) ||
-    derivedGenerationDurationMs;
-  const detailSequence = nextGenerationSequence(turn);
-  if (hasVisibleText && firstTokenLatencyMs > 0) {
-    turn.firstTokenLatencyTotalMs += firstTokenLatencyMs;
-    turn.firstTokenLatencySamples += 1;
-    turn.firstTokenLatencyMs = turn.firstTokenLatencyTotalMs / turn.firstTokenLatencySamples;
-  }
-  const detail = {
-    requestId: nonEmptyString(value.requestId),
-    responseId: nonEmptyString(value.responseId),
-    sequence: detailSequence,
-    hasVisibleText,
-    followsToolResult: Boolean(value.followsToolResult),
-    toolNames: Array.isArray(value.toolNames)
-      ? [...new Set(value.toolNames.map(nonEmptyString).filter(Boolean))]
-      : [],
-    responseLatencyMs: nonNegativeNumberOrNull(value.responseLatencyMs),
-    reasoningDurationMs: nonNegativeNumberOrNull(value.reasoningDurationMs),
-    firstTokenLatencyMs: firstTokenLatencyMs || null,
-    outputSpeed: null,
-    outputGenerationTokens: 0,
-    generationDurationMs: generationDurationMs || null,
-    textPhases,
-    ...outputPhaseFields(value),
-    networkLatency,
-    toolTiming: normalizeToolTiming(value.toolTiming),
-    outputSpeedUnavailableReason: Array.isArray(value.outputPhases)
-      ? generationSpeedWindow(value).reason
-      : !hasVisibleText ? "no-visible-text" : hasNonTextOutput ? "unattributed-output" : null,
-  };
-  turn.generationDetails.push(detail);
-  if (networkLatency) {
-    turn.networkLatencySupported = true;
-    turn.networkConnectionId = networkLatency.connectionId;
-    turn.networkLatency = networkLatency;
-  }
-  applyPendingToolTimings(turn, detail);
-  turn.pendingGenerationSamples.push({
-    responseId: nonEmptyString(value.responseId),
-    hasVisibleText,
-    hasNonTextOutput,
-    generationDurationMs,
-    ...outputPhaseFields(value),
-    detailSequence,
-  });
-  trimGenerationQueue(turn.pendingGenerationSamples);
-  reconcileGenerationMetrics(turn);
-}
-
-function resetGenerationMetrics(turn) {
-  turn.generationMetricsEnabled = false;
-  turn.firstTokenLatencyMs = null;
-  turn.firstTokenLatencyTotalMs = 0;
-  turn.firstTokenLatencySamples = 0;
-  turn.outputSpeed = null;
-  turn.outputGenerationDurationMs = 0;
-  turn.outputGenerationTokens = 0;
-  turn.generationDetails = [];
-  turn.pendingGenerationSamples = [];
-  turn.pendingGenerationUsages = [];
-  turn.pendingToolTimings = [];
-}
-
-function recordGenerationToolTiming(turn, event) {
-  const requestId = nonEmptyString(event.requestId);
-  const toolTiming = normalizeToolTiming(event.toolTiming);
-  if (!requestId || !toolTiming) return;
-  const detail = turn.generationDetails.find((value) => value.requestId === requestId);
-  if (detail) {
-    mergeToolTiming(detail, toolTiming);
-    return;
-  }
-  turn.pendingToolTimings.push({ requestId, toolTiming });
-  trimGenerationQueue(turn.pendingToolTimings);
-}
-
-function applyPendingToolTimings(turn, detail) {
-  if (!detail.requestId || turn.pendingToolTimings.length === 0) return;
-  const remaining = [];
-  for (const pending of turn.pendingToolTimings) {
-    if (pending.requestId === detail.requestId) mergeToolTiming(detail, pending.toolTiming);
-    else remaining.push(pending);
-  }
-  turn.pendingToolTimings = remaining;
-}
-
-function mergeToolTiming(detail, toolTiming) {
-  detail.toolTiming = toolTiming;
-  detail.toolNames = [...new Set([
-    ...(Array.isArray(detail.toolNames) ? detail.toolNames : []),
-    ...toolTiming.toolNames,
-  ])];
-}
-
-function normalizeToolTiming(value) {
-  const durationMs = nonNegativeNumberOrNull(value?.durationMs);
-  if (durationMs == null) return null;
-  const calls = Array.isArray(value?.calls)
-    ? value.calls.map((call) => {
-      const callDurationMs = nonNegativeNumberOrNull(call?.durationMs);
-      if (callDurationMs == null) return null;
-      return {
-        toolName: nonEmptyString(call?.toolName),
-        preparationDurationMs: nonNegativeNumberOrNull(call?.preparationDurationMs),
-        durationMs: callDurationMs,
-      };
-    }).filter(Boolean)
-    : [];
-  return {
-    toolNames: Array.isArray(value?.toolNames)
-      ? [...new Set(value.toolNames.map(nonEmptyString).filter(Boolean))]
-      : [],
-    toolCount: positiveInteger(value?.toolCount) || calls.length,
-    readyLatencyMs: nonNegativeNumberOrNull(value?.readyLatencyMs),
-    preparationStartLatencyMs: nonNegativeNumberOrNull(value?.preparationStartLatencyMs),
-    preparationDurationMs: nonNegativeNumberOrNull(value?.preparationDurationMs),
-    durationMs,
-    calls,
-  };
-}
-
-function normalizeTextPhases(value) {
-  if (!Array.isArray(value)) return [];
-  return value.map((phase) => {
-    const startLatencyMs = nonNegativeNumberOrNull(phase?.startLatencyMs);
-    if (startLatencyMs == null) return null;
-    const type = ["commentary", "final_answer"].includes(phase?.phase)
-      ? phase.phase
-      : "unknown";
-    return {
-      phase: type,
-      startLatencyMs,
-      durationMs: nonNegativeNumberOrNull(phase?.durationMs),
-    };
-  }).filter(Boolean).sort((left, right) => left.startLatencyMs - right.startLatencyMs);
-}
-
-function outputPhaseFields(value) {
-  const outputPhases = normalizeOutputPhases(value?.outputPhases);
-  return outputPhases === null ? {} : {
-    outputPhases,
-    outputPhasesComplete: Boolean(value.outputPhasesComplete),
-  };
-}
+import { nonNegativeNumberOrNull, positiveNumber, nonEmptyString } from "./contract.mjs";
 
 function normalizeNetworkLatency(value) {
   if (!value || typeof value !== "object") return null;
@@ -202,127 +13,107 @@ function normalizeNetworkLatency(value) {
   return { status, latencyMs, sampledAt, connectionId };
 }
 
-function recordGenerationUsage(turn, usage, responseId = null) {
-  if (!turn.generationMetricsEnabled) return;
-  const normalizedResponseId = nonEmptyString(responseId);
-  if (!normalizedResponseId &&
-    positiveInteger(turn.generationMetricsVersion) >= MIN_GENERATION_METRICS_VERSION) return;
-  const outputTokens = positiveNumber(usage?.output_tokens);
-  if (outputTokens <= 0) return;
-  const reasoningTokens = positiveNumber(usage?.reasoning_output_tokens);
-  turn.pendingGenerationUsages.push({
-    responseId: normalizedResponseId,
-    // Historical field name: this includes generated tool input as well as text.
-    visibleOutputTokens: Math.max(0, outputTokens - reasoningTokens),
-  });
-  trimGenerationQueue(turn.pendingGenerationUsages);
-  reconcileGenerationMetrics(turn);
-}
-
-function reconcileGenerationMetrics(turn) {
-  for (;;) {
-    const pair = takeNextGenerationPair(turn);
-    if (!pair) break;
-    const { sample, usage } = pair;
-    const nonReasoningOutputTokens = positiveNumber(usage.visibleOutputTokens);
-    const detail = turn.generationDetails.find((value) =>
-      value.sequence === sample.detailSequence);
-    const window = generationSpeedWindow(sample);
-    if (window.reason) {
-      if (detail) detail.outputSpeedUnavailableReason = window.reason;
-      continue;
-    }
-    // TPOT excludes the first output token because its delay is represented by TTFT.
-    const measuredOutputTokens = Math.max(0, nonReasoningOutputTokens - 1);
-    if (measuredOutputTokens <= 0) {
-      if (detail) detail.outputSpeedUnavailableReason = "insufficient-data";
-      continue;
-    }
-    turn.outputGenerationTokens += measuredOutputTokens;
-    turn.outputGenerationDurationMs += window.durationMs;
-    if (detail) {
-      detail.outputGenerationTokens = measuredOutputTokens;
-      detail.outputSpeed = measuredOutputTokens / (window.durationMs / 1_000);
-      detail.outputSpeedUnavailableReason = null;
-      assignOutputPhaseSpeed(detail, detail.outputSpeed);
-    }
-  }
-  turn.outputSpeed = calculateOutputSpeed(turn);
-}
-
-function takeNextGenerationPair(turn) {
-  const samples = turn.pendingGenerationSamples;
-  const usages = turn.pendingGenerationUsages;
-  if (!Array.isArray(samples) || !Array.isArray(usages) ||
-    samples.length === 0 || usages.length === 0) return null;
-  for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex += 1) {
-    const responseId = nonEmptyString(samples[sampleIndex]?.responseId);
-    if (!responseId) continue;
-    const usageIndex = usages.findIndex((usage) => usage?.responseId === responseId);
-    if (usageIndex < 0) continue;
-    return {
-      sample: samples.splice(sampleIndex, 1)[0],
-      usage: usages.splice(usageIndex, 1)[0],
-    };
-  }
-  // Older app-server and rollout formats do not carry response IDs. Pair only
-  // when both sides are unkeyed; mixing a keyed and an unkeyed record could
-  // silently attribute compaction or tool output to the next visible answer.
-  const sampleIndex = samples.findIndex((sample) => !nonEmptyString(sample?.responseId));
-  const usageIndex = usages.findIndex((usage) => !nonEmptyString(usage?.responseId));
-  if (sampleIndex < 0 || usageIndex < 0) return null;
-  const rawUsage = usages.splice(usageIndex, 1)[0];
-  return {
-    sample: samples.splice(sampleIndex, 1)[0],
-    usage: typeof rawUsage === "number"
-      ? { responseId: null, visibleOutputTokens: positiveNumber(rawUsage) }
-      : rawUsage,
-  };
-}
-
-function nextGenerationSequence(turn) {
-  return turn.generationDetails.reduce(
-    (maximum, detail) => Math.max(maximum, positiveInteger(detail?.sequence)),
-    0,
-  ) + 1;
-}
-
 function calculateOutputSpeed(turn) {
   const durationMs = positiveNumber(turn.outputGenerationDurationMs);
   const tokens = positiveNumber(turn.outputGenerationTokens);
   return durationMs > 0 && tokens > 0 ? tokens / (durationMs / 1_000) : null;
 }
 
-function rebuildGenerationSpeedAttribution(turn) {
-  turn.outputGenerationDurationMs = 0;
-  turn.outputGenerationTokens = 0;
-  for (const detail of Array.isArray(turn.generationDetails) ? turn.generationDetails : []) {
-    assignOutputPhaseSpeed(detail, null);
-    const tokens = positiveNumber(detail.outputGenerationTokens);
-    detail.outputSpeed = null;
-    if (tokens <= 0) continue;
-    const window = generationSpeedWindow({
-      ...detail,
-      hasNonTextOutput: detail.outputSpeedUnavailableReason === "unattributed-output",
-    });
-    if (window.reason) {
-      detail.outputGenerationTokens = 0;
-      detail.outputSpeedUnavailableReason = window.reason;
-      continue;
+export { normalizeNetworkLatency, calculateOutputSpeed };
+
+// 每次用量事件封闭一条响应。只在账目内保留计时所需字段，不保存消息或参数内容。
+export function recordOutputItem(turn, record) {
+  const p = record.payload;
+  const item = p.item;
+  if (record.type === "event_msg" && p.type === "item_completed" &&
+      ["AgentMessage", "agent_message"].includes(item?.type)) {
+    const parts = turn.pendingOutput ??= [];
+    let text = item.id && parts.find(part => part.kind === "message" && part.id === item.id);
+    if (!text) {
+      text = { kind: "message", id: item.id };
+      parts.push(text);
     }
-    detail.outputSpeed = tokens / (window.durationMs / 1_000);
-    detail.outputSpeedUnavailableReason = null;
-    turn.outputGenerationTokens += tokens;
-    turn.outputGenerationDurationMs += window.durationMs;
-    assignOutputPhaseSpeed(detail, detail.outputSpeed);
+    text.start = positiveNumber(p.started_at_ms ?? item.started_at_ms);
+    text.end = positiveNumber(p.completed_at_ms ?? item.completed_at_ms);
+    text.tokens = positiveNumber(p.content_token_count ?? item.content_token_count);
+    return;
   }
+  if (record.type !== "response_item") return;
+  if (p.type === "message" && p.role !== "assistant") return;
+  if (p.type === "reasoning" || p.type === "configuration_update" || typeof p.type !== "string" || p.type.endsWith("_output")) return;
+  const parts = turn.pendingOutput ??= [];
+  if (p.id && parts.some(part => part.id === p.id)) return;
+  // 这里用输出项 id。call_id 对应的是后续本地执行，不能用于生成计时。
+  parts.push({ kind: p.type, id: p.id, end: Date.parse(record.timestamp) });
+}
+
+export function finishOutput(turn, usage) {
+  const parts = turn.pendingOutput ?? [];
+  delete turn.pendingOutput;
+  const { output_tokens: output, reasoning_output_tokens: reasoning } = usage;
+  // 沿用旧版综合速率的首 Token 处理，缺少推理读数时只采用正文。
+  const tokens = Number.isSafeInteger(output) && Number.isSafeInteger(reasoning) && reasoning >= 0
+    ? output - reasoning - 1 : 0;
+  return { parts, tokens };
+}
+
+function mergedDuration(parts) {
+  let duration = 0, end = 0;
+  for (const part of [...parts].sort((a, b) => a.start - b.start)) {
+    duration += Math.max(0, part.end - Math.max(end, part.start));
+    end = Math.max(end, part.end);
+  }
+  return duration;
+}
+
+function measureOutput({ parts, tokens }, starts) {
+  const text = [];
+  const intervals = [];
+  let hasTools = false;
+  for (const part of parts) {
+    if (part.kind === "message") {
+      if (part.start && part.end > part.start) {
+        intervals.push(part);
+        if (part.end - part.start >= 500 && part.tokens > 0) text.push(part);
+      }
+    } else {
+      const row = starts.get(part.id);
+      if (row && row.kind === part.kind && part.end > row.start) {
+        intervals.push({ start: row.start, end: part.end });
+        hasTools = true;
+      }
+    }
+  }
+  // 只有所有输出段都能计时才用整条响应的非推理用量。文字与工具不能重复相加。
+  if (hasTools && intervals.length === parts.length && tokens > 0) {
+    const duration = mergedDuration(intervals);
+    if (duration >= 500) return { tokens, duration, tools: true };
+  }
+  if (text.length) return {
+    tokens: text.reduce((sum, part) => sum + part.tokens, 0),
+    duration: mergedDuration(text),
+    tools: false,
+  };
+  return null;
+}
+
+export function updateOutputSpeed(turn, rows) {
+  const starts = new Map(rows.map(row => [row.item, row]));
+  turn.outputGenerationTokens = 0;
+  turn.outputGenerationDurationMs = 0;
+  turn.outputIncludesTools = false;
+  function add(sample) {
+    if (!sample) return;
+    turn.outputGenerationTokens += sample.tokens;
+    turn.outputGenerationDurationMs += sample.duration;
+    turn.outputIncludesTools ||= sample.tools;
+  }
+  for (const detail of turn.generationDetails) {
+    const sample = measureOutput(detail.timing, starts);
+    detail.outputSpeed = sample ? sample.tokens * 1000 / sample.duration : null;
+    add(sample);
+  }
+  // 用量未落盘时先显示已完成的文字段，收到用量后由该响应的正式计时替换。
+  if (turn.pendingOutput) add(measureOutput({ parts: turn.pendingOutput, tokens: 0 }, starts));
   turn.outputSpeed = calculateOutputSpeed(turn);
 }
-
-function trimGenerationQueue(queue) {
-  if (queue.length > MAX_PENDING_GENERATION_RECORDS) {
-    queue.splice(0, queue.length - MAX_PENDING_GENERATION_RECORDS);
-  }
-}
-
-export { normalizeNetworkLatency, calculateOutputSpeed, rebuildGenerationSpeedAttribution, resetGenerationUsageAttribution, normalizeToolTiming, normalizeTextPhases, outputPhaseFields, recordGenerationUsage, recordGenerationSample, resetGenerationMetrics, recordGenerationToolTiming };

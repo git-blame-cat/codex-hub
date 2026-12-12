@@ -9,7 +9,7 @@
   <key>CFBundleExecutable</key>
   <string>启动开发版</string>
   <key>CFBundleIdentifier</key>
-  <string>com.git-blame-cat.codex-quota-injector.development-launcher</string>
+  <string>com.git-blame-cat.codex-quota-direct.development-launcher</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>

@@ -92,6 +92,7 @@ function createOAuthCancelledError() {
 }
 
 async function ensureFreshTokens(store, account, { refreshIfExpirationUnknown = false } = {}) {
+    if (account.renewalPending) throw new Error("上次续期结果未知，请重新授权");
     if (account.authStatus === "transferred") {
       throw new Error(`${account.email} 已转出，请先恢复`);
     }
@@ -118,6 +119,7 @@ async function ensureFreshTokens(store, account, { refreshIfExpirationUnknown = 
   }
 
 async function refreshStoredTokens(store, account) {
+    if (account.renewalPending) throw new Error("上次续期结果未知，请重新授权");
     if (account.authStatus === "transferred") {
       throw new Error(`${account.email} 已转出，请先恢复`);
     }
@@ -126,12 +128,27 @@ async function refreshStoredTokens(store, account) {
       error.code = "refresh_token_missing";
       throw error;
     }
-    const tokens = await refreshTokens(account.tokens.refreshToken, account.tokens.idToken);
-    return store.update(account.id, (latest) => ({
-      tokens,
-      authStatus: "active",
-      tokenGeneration: (latest.tokenGeneration ?? 0) + 1,
-    }));
+    await store.beforeRenew?.(account);
+    await store.update(account.id, latest => {
+      if (latest.authStatus !== account.authStatus || latest.renewalPending || latest.tokenGeneration !== account.tokenGeneration ||
+          latest.id === store.index.currentAccountId) throw new Error("续期状态已变化或结果待确认");
+      // 发送前落盘，网络断开或进程退出后不得重用结果未知的续期令牌。
+      return { renewalPending: true };
+    });
+    let tokens;
+    try {
+      tokens = await refreshTokens(account.tokens.refreshToken, account.tokens.idToken);
+    } catch (error) {
+      if (error.status && error.status < 500 && error.status !== 408) await store.update(account.id, latest =>
+        latest.tokenGeneration === account.tokenGeneration ? { renewalPending: false } : {});
+      throw error;
+    }
+    return store.update(account.id, latest => {
+      if (latest.authStatus !== account.authStatus || latest.tokenGeneration !== account.tokenGeneration || latest.id === store.index.currentAccountId) {
+        throw new Error("账号已经切换，已丢弃迟到的续期结果");
+      }
+      return { tokens, renewalPending: false, authStatus: "active", tokenGeneration: latest.tokenGeneration + 1 };
+    });
   }
 
 export { refreshTokens, jwtExpiration, sameTokens, isPermanentRefreshError, createSessionExpiredError, createTemporaryTokenExpiredError, createOAuthCancelledError, ensureFreshTokens, refreshStoredTokens, createHttpError, decodeJwt, isAuthenticationError };

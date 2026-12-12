@@ -4,7 +4,7 @@ export async function fetchDeepSeekBalance({ apiKey, fetchImpl = fetch, signal }
   const key = String(apiKey ?? "").trim();
   if (!key) throw new Error("请先填写并保存 DeepSeek API Key");
   const response = await fetchImpl(DEEPSEEK_BALANCE_URL, {
-    method: "GET",
+    method: "GET", redirect: "error",
     headers: { Authorization: `Bearer ${key}` },
     signal,
   });

@@ -39,18 +39,17 @@ const DEEPSEEK_PRICES = Object.freeze({
   "deepseek-v4-pro": priceTier(9, 0.3, 9, 27),
 });
 
-// Standard API USD per 1M tokens; latest models checked 2026-11-18:
-// https://developers.openai.com/api/docs/pricing?latest-pricing=standard
-// https://developers.openai.com/api/docs/models/gpt-6.2-astra
-// Cache writes use 30-minute retention where the provider distinguishes it.
-// GPT-5.6 Sol promotional rates are published through at least 2026-11-21.
-const GPT_62_ASTRA_PRICE = modelPrice(
+// OpenAI Standard 每百万 Token 美元单价，缓存写入按 30 分钟计算。
+// 2026-12-12 核对 GPT-6.3 Astra 和 GPT-5.6 Sol 的短、长上下文价格。
+// https://developers.openai.com/api/docs/pricing.md
+const GPT_62_63_ASTRA_PRICE = modelPrice(
   priceTier(8, 0.4, 10, 40),
   priceTier(16, 0.8, 20, 60),
 );
 const OPENAI_PRICES = Object.freeze({
-  "gpt-6.2-astra": GPT_62_ASTRA_PRICE,
-  "gpt-6.2-astra-law": GPT_62_ASTRA_PRICE,
+  "gpt-6.3-astra": GPT_62_63_ASTRA_PRICE,
+  "gpt-6.2-astra": GPT_62_63_ASTRA_PRICE,
+  "gpt-6.2-astra-law": GPT_62_63_ASTRA_PRICE,
   "gpt-6.2-sol": modelPrice(
     priceTier(2, 0.1, 2.5, 10),
     priceTier(4, 0.2, 5, 15),
@@ -76,8 +75,8 @@ const OPENAI_PRICES = Object.freeze({
     priceTier(0.2, 0.02, 0.25, 0.75),
   ),
   "gpt-5.6-sol": modelPrice(
-    priceTier(4, 0.4, 5, 20),
-    priceTier(8, 0.8, 10, 30),
+    priceTier(5, 0.5, 6.25, 30),
+    priceTier(10, 1, 12.5, 45),
   ),
   "gpt-5.6-terra": modelPrice(
     priceTier(2, 0.2, 2.5, 12),
