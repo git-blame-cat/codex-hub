@@ -92,7 +92,7 @@ function createWidgetSession(dependencies) {
 
   function updatesFor(next, previous, widget, revision) {
     if (!previous) {
-      // A surviving page may still have revisions from an earlier injector.
+      // A surviving page may still have revisions from an earlier panel.
       // Connection-scoped revisions always replace that earlier baseline.
       return [widget.widgetUpdateExpressionJson(JSON.stringify({
         ...next.core, extraModels: next.extraModels, network: next.network, tokenUsage: next.usage,
@@ -105,7 +105,7 @@ function createWidgetSession(dependencies) {
     if (next.modelsJson !== previous.modelsJson) {
       updates.push(widget.widgetExtraModelsUpdateExpressionJson(JSON.stringify(next.extraModels), revision + "-models"));
     } else if (next.balanceJson !== previous.balanceJson) {
-      updates.push("window.__codexQuotaWidget.updateBalance(" + next.balanceJson + ")");
+      updates.push("window.__codexHubWidget.updateBalance(" + next.balanceJson + ")");
     }
     if (next.usage.status !== previous.usage.status ||
       (next.usage.error ?? null) !== (previous.usage.error ?? null) ||
@@ -151,7 +151,7 @@ function createWidgetSession(dependencies) {
       // One browser task applies all channels. Missing/replaced runtimes do not
       // acknowledge delivery, so the next attempt starts with a full snapshot.
       const applied = await cdp.evaluate(`(() => {
-        if (window.__codexQuotaWidget?.version !== ${widget.WIDGET_RUNTIME_VERSION}) return false;
+        if (window.__codexHubWidget?.version !== ${widget.WIDGET_RUNTIME_VERSION}) return false;
         ${updates.join(";\n")};
         return true;
       })()`);

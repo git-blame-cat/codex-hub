@@ -301,7 +301,7 @@ function chatUsage(value) {
   const cachedTokens = Number(value.prompt_tokens_details?.cached_tokens ?? value.input_tokens_details?.cached_tokens ?? value.prompt_cache_hit_tokens ?? 0);
   const reasoningTokens = Number(value.completion_tokens_details?.reasoning_tokens ?? value.output_tokens_details?.reasoning_tokens ?? 0);
   return {
-    [Symbol.for("cqi.presence")]: {
+    [Symbol.for("codexHub.presence")]: {
       input: (value.prompt_tokens ?? value.input_tokens) != null,
       output: (value.completion_tokens ?? value.output_tokens) != null,
       cached: (value.prompt_tokens_details?.cached_tokens ?? value.input_tokens_details?.cached_tokens ?? value.prompt_cache_hit_tokens) != null,

@@ -208,12 +208,17 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
         }
         state.extraPlatformDrafts.delete(previousId);
         if (draft === saving.draft) state.dirty.delete(previousId);
+        const saved = extraModels.platforms.find(p => p.id === extraModels.platformSave.platformId);
         draft.id = extraModels.platformSave.platformId;
-        draft.revision = extraModels.platforms.find(p => p.id === draft.id)?.revision ?? draft.revision;
+        draft.revision = saved?.revision ?? draft.revision;
         if (state.dirty.delete(previousId)) state.dirty.add(draft.id);
         state.extraPlatformDrafts.set(draft.id, draft);
-        for (const pending of state.extraModelDetectionRequests.values()) {
-          if (pending.platformId === previousId) pending.platformId = draft.id;
+        if (previousId || !saved?.enabled || !saved?.apiKey) {
+          forgetModelDetection(previousId);
+        } else {
+          for (const pending of state.extraModelDetectionRequests.values()) {
+            if (pending.platformId === previousId) pending.platformId = draft.id;
+          }
         }
       }
       state.extraPlatformSaveRequest = null;
@@ -221,7 +226,7 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
       state.extraPlatformSaveRequest = null;
     }
     const discoveryChanged = applyExtraModelDiscovery(extraModels);
-    const detectionIndices = applyExtraModelDetection(extraModels);
+    const detectionIndices = applyExtraModelDetection(extraModels, clearDraftOperation);
     state.data = { ...state.data, extraModels: extraModels ?? { platforms: [] } };
     if (clearDraftOperation) state.extraModelOperationDraft = null;
     const wrap = state.shadow?.querySelector(".quota-wrap");
@@ -290,9 +295,20 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
     bindManagedDeepSeekBalanceButtons(wrap);
   }
 
-  function applyExtraModelDetection(extraModels) {
+  function applyExtraModelDetection(extraModels, fromServer = false) {
+    const detections = Array.isArray(extraModels?.modelDetections) ? extraModels.modelDetections : [];
+    if (fromServer) {
+      const serverById = new Map(detections.map(item => [item.requestId, item]));
+      for (const [id, pending] of state.extraModelDetectionRequests) {
+        const server = serverById.get(id);
+        if (server?.status === "loading") pending.seen = true;
+        else if (!server && (pending.seen || extraModels?.messageState === "error")) {
+          state.extraModelDetectionRequests.delete(id);
+        }
+      }
+    }
     const changed = [];
-    for (const result of extraModels?.modelDetections ?? []) {
+    for (const result of detections) {
       if (result.status === "loading") continue;
       const pending = state.extraModelDetectionRequests.get(result.requestId);
       if (!pending) continue;
@@ -341,7 +357,7 @@ function createModelsPage({ CUSTOM_REASONING_EFFORTS, state, renderPanelControls
         setExtraPlatformDraft(draft);
         forgetModelDetection(draft.id, model.id);
         state.extraModelDetectionRequests.set(requestId, { requestId, platformId: draft.id, modelId: model.id,
-          baseUrl: draft.baseUrl, apiKey: draft.apiKey,
+          baseUrl: draft.baseUrl, apiKey: draft.apiKey, seen: false,
           operation: { state: "loading", phase: "detecting", platformId: draft.id, modelId: model.id,
             message: `正在检测 ${model.displayName || model.id}` } });
         enqueue({ type: "extra-model-detect", platform: draft, modelId: model.id, requestId });

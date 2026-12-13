@@ -94,7 +94,7 @@ export async function serveModels(platform, profile, reserved) {
         calls.remember(result, tools);
         if (!result?.id) return;
         const u = result.usage;
-        const present = u?.[Symbol.for("cqi.presence")] ?? {
+        const present = u?.[Symbol.for("codexHub.presence")] ?? {
           input: u?.input_tokens != null, output: u?.output_tokens != null,
           cached: u?.input_tokens_details?.cached_tokens != null,
           reasoning: u?.output_tokens_details?.reasoning_tokens != null,

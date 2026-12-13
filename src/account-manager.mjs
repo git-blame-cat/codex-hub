@@ -181,7 +181,7 @@ export class AccountManager {
     if (this.oauthPromise) throw new Error("已有 OAuth 添加流程正在进行");
     this.oauthPromise = this.#runOAuthLogin()
       .catch((error) => {
-        if (error?.code === "CODEX_QUOTA_OAUTH_CANCELLED") {
+        if (error?.code === "CODEX_HUB_OAUTH_CANCELLED") {
           this.#setOperation("success", "已取消 OpenAI OAuth 授权");
           this.clearOperationAfter();
         } else {

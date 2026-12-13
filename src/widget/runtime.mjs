@@ -25,20 +25,24 @@ function installQuotaWidget(
   styles = WIDGET_STYLES,
   conversationUsageCacheLimit = MAX_CONVERSATION_USAGE_CACHE,
 ) {
-  const GLOBAL_KEY = "__codexQuotaWidget";
-  const ROOT_ID = "codex-quota-injector-root";
-  const GLOBAL_STYLE_ID = "codex-quota-injector-global-style";
+  const GLOBAL_KEY = "__codexHubWidget";
+  const ROOT_ID = "codex-hub-root";
+  const GLOBAL_STYLE_ID = "codex-hub-global-style";
   const VERSION = runtimeVersion;
   const CONVERSATION_TOOLTIP_DELAY_MS = 500;
   const ACCOUNT_TOOLTIP_DELAY_MS = 300;
   const CUSTOM_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
   if (window[GLOBAL_KEY]?.version === VERSION) return VERSION;
-  try {
-    window[GLOBAL_KEY]?.destroy?.();
-  } catch {
-    document.getElementById(ROOT_ID)?.remove();
-    document.getElementById(GLOBAL_STYLE_ID)?.remove();
-    delete window[GLOBAL_KEY];
+  for (const [legacyKey, legacyRootId, legacyStyleId] of [
+    ["__codexQuotaWidget", "codex-quota-injector-root", "codex-quota-injector-global-style"],
+    [GLOBAL_KEY, ROOT_ID, GLOBAL_STYLE_ID],
+  ]) {
+    try {
+      window[legacyKey]?.destroy?.();
+    } catch {}
+    document.getElementById(legacyRootId)?.remove();
+    document.getElementById(legacyStyleId)?.remove();
+    delete window[legacyKey];
   }
 
   const globalStyleText = styles.globalStyleText;
@@ -349,7 +353,7 @@ function installQuotaWidget(
     const root = document.createElement("span");
     root.id = ROOT_ID;
     root.setAttribute("data-layout", mount.layout);
-    root.setAttribute("data-codex-quota-injector", `v${VERSION}`);
+    root.setAttribute("data-codex-hub", `v${VERSION}`);
     const shadow = root.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = styleText;
@@ -676,7 +680,7 @@ function installQuotaWidget(
     }
     const id = crypto.randomUUID();
     state.actions.push({ ...action, id });
-    window.__cqiWake?.("pending");
+    window.__codexHubWake?.("pending");
     if (action.type === "statistics") return id;
     state.dismissed = false;
     state.pinned = true;

@@ -1,6 +1,6 @@
 import { request as requestHttp } from "node:http";
 import { request as requestHttps } from "node:https";
-import { forwardUpstreamError, normalizedHeaders, forwardClientCancellation, writeError, readBodyText, extractErrorMessage } from "./transport.mjs";
+import { forwardUpstreamError, normalizedHeaders, forwardClientCancellation, writeError, readBodyText, extractErrorMessage, pipeSseBlocks } from "./transport.mjs";
 import { chatJsonToResponse, ChatResponseState } from "./response.mjs";
 
 function forwardChatRequest(requestHeaders, response, targetUrl, prepared, history) {
@@ -43,46 +43,41 @@ async function forwardChatJson(upstream, response, source, history) {
 }
 
 function pipeChatStream(upstream, response, source, history) {
-  let pending = "";
   const state = new ChatResponseState(source, (completed) => history.remember(completed, source.tools));
-  upstream.setEncoding("utf8");
-  upstream.on("data", (chunk) => {
-    pending += chunk;
-    const blocks = pending.split(/\r?\n\r?\n/);
-    pending = blocks.pop() ?? "";
-    for (const block of blocks) {
+  pipeSseBlocks(upstream, {
+    onBlock(block) {
       const data = block.split(/\r?\n/)
         .filter((line) => line.startsWith("data:"))
         .map((line) => line.slice(5).trim())
         .join("\n");
-      if (!data) continue;
+      if (!data) return;
       if (data === "[DONE]") {
         state.finish(response);
-        continue;
+        return;
       }
       try {
         const value = JSON.parse(data);
         if (value.error) {
           state.fail(response, extractErrorMessage(JSON.stringify(value)));
-          continue;
+          return;
         }
         state.accept(response, value);
       } catch {
         // Keep proxying valid frames even if a gateway sends a malformed keepalive frame.
       }
-    }
-  });
-  upstream.once("end", () => {
-    if (!state.finished) {
-      if (state.finishReason) state.finish(response);
-      else state.fail(response, "Chat 流在完成标记前结束");
-    }
-    response.end();
-  });
-  upstream.once("error", (error) => {
-    if (response.destroyed) return;
-    state.fail(response, `Chat 流中断：${error.message}`);
-    response.end();
+    },
+    onEnd() {
+      if (!state.finished) {
+        if (state.finishReason) state.finish(response);
+        else state.fail(response, "Chat 流在完成标记前结束");
+      }
+      response.end();
+    },
+    onError(error) {
+      if (response.destroyed) return;
+      state.fail(response, `Chat 流中断：${error.message}`);
+      response.end();
+    },
   });
 }
 

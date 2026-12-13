@@ -2,7 +2,7 @@ import { statisticsStyles } from "./statistics-styles.mjs";
 
 const WIDGET_STYLES = {
   globalStyleText: `
-    button:has(+ #codex-quota-injector-root[data-layout="legacy"]) {
+    button:has(+ #codex-hub-root[data-layout="legacy"]) {
       flex: 1 1 auto;
       min-width: 0;
     }

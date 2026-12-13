@@ -73,14 +73,14 @@ export async function configure(executable, profile, platform, port, env) {
     "name = " + JSON.stringify(platform.name),
     'base_url = "' + origin + '/v1/"',
     'model_catalog_url = "' + origin + '/catalog"',
-    'env_key = "CQI_LOCAL_ACCESS_TOKEN"',
+    'env_key = "CODEX_HUB_LOCAL_ACCESS_TOKEN"',
     'wire_api = "responses"',
     "requires_openai_auth = false",
     "supports_websockets = false",
     "request_max_retries = 0",
     "stream_max_retries = 0",
     "[shell_environment_policy.filters]",
-    'CQI_LOCAL_ACCESS_TOKEN = "exclude"', "",
+    'CODEX_HUB_LOCAL_ACCESS_TOKEN = "exclude"', "",
   ].join("\n"));
   const { config, policy } = await effectiveConfig(executable, profile.home, env);
   const provider = config.model_providers?.[name];
@@ -91,7 +91,7 @@ export async function configure(executable, profile, platform, port, env) {
       (process.platform === "win32" && config.desktop?.runCodexInWindowsSubsystemForLinux === true) ||
       config.forced_login_method || (forced && forced !== name) || (allowed && !allowed.includes(name)) ||
       managed?.[name] || provider?.base_url !== origin + "/v1/" ||
-      provider.model_catalog_url !== origin + "/catalog" || provider.env_key !== "CQI_LOCAL_ACCESS_TOKEN" ||
+      provider.model_catalog_url !== origin + "/catalog" || provider.env_key !== "CODEX_HUB_LOCAL_ACCESS_TOKEN" ||
       provider.requires_openai_auth || provider.supports_websockets || provider.wire_api !== "responses" ||
       provider.request_max_retries !== 0 || provider.stream_max_retries !== 0 ||
       provider.experimental_bearer_token || provider.auth || Object.keys(provider.env_http_headers ?? {}).length || Object.keys(provider.query_params ?? {}).length ||

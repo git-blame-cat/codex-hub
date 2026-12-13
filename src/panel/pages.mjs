@@ -6,7 +6,7 @@ import { APP_DISPLAY_VERSION } from "./contract.mjs";
 import { inspect } from "../instances/desktop.mjs";
 import { profileFor } from "../instances/local.mjs";
 
-const widgetKey = "window.__codexQuotaWidget";
+const widgetKey = "window.__codexHubWidget";
 const currentTask = "(" + readVisibleHostTask.toString() + ")()?.threadId ?? null";
 
 export class Pages {
@@ -63,12 +63,12 @@ export class Pages {
             this.closePage(page);
             return;
           }
-          if (method === "Runtime.bindingCalled" && params.name === "__cqiWake" &&
+          if (method === "Runtime.bindingCalled" && params.name === "__codexHubWake" &&
               params.executionContextId === page.contextId && params.payload === "pending") this.drain(page);
         };
         await cdp.request("Runtime.enable");
         if (!cdp.context || !page.contextId || page.stopped) throw new Error("页面上下文不可用");
-        await cdp.request("Runtime.addBinding", { name: "__cqiWake", executionContextId: page.contextId })
+        await cdp.request("Runtime.addBinding", { name: "__codexHubWake", executionContextId: page.contextId })
           .catch(() => { page.fallback = setInterval(() => this.drain(page), 2000); });
         if (![...this.connections.values()].some(p => p !== page && p.entry.boot === entry.boot && p.observing)) {
           await cdp.request("Target.setDiscoverTargets", { discover: true })

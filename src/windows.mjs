@@ -16,6 +16,7 @@ export const samePath = (a, b) => !!a && !!b && relative(resolve(a), resolve(b))
 export async function powershell(script, variables = {}) {
   const env = { ...process.env, ...variables };
   // 不把平台令牌交给辅助命令，用户路径通过环境变量传递。
+  delete env.CODEX_HUB_LOCAL_ACCESS_TOKEN;
   delete env.CQI_LOCAL_ACCESS_TOKEN;
   const { stdout } = await exec(join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), [
     "-NoProfile", "-NonInteractive", "-Command",
@@ -28,14 +29,14 @@ export async function powershell(script, variables = {}) {
 export async function showLaunchError(message) {
   await powershell(`
     $shell = New-Object -ComObject WScript.Shell
-    [void]$shell.Popup($env:CQI_NOTICE, 12, 'Codex Hub', 48)
-  `, { CQI_NOTICE: message }).catch(() => {});
+    [void]$shell.Popup($env:CODEX_HUB_NOTICE, 12, 'Codex Hub', 48)
+  `, { CODEX_HUB_NOTICE: message }).catch(() => {});
 }
 
 export async function protectRoot(dir, verifyOnly = false) {
   // 仅本产品目录设置 DACL，不修改用户的官方目录和旧版文件。
   const result = await powershell(String.raw`
-    $path = $env:CQI_PRIVATE
+    $path = $env:CODEX_HUB_PRIVATE
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $sid = [Security.Principal.SecurityIdentifier]
     function Confirm-PrivateRoot($acl) {
@@ -49,7 +50,7 @@ export async function protectRoot(dir, verifyOnly = false) {
     if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return 'refused' }
     $acl = [IO.Directory]::GetAccessControl($path)
     if (Confirm-PrivateRoot $acl) { return 'ok' }
-    if ($env:CQI_VERIFY_ONLY -eq '1') { return 'refused' }
+    if ($env:CODEX_HUB_VERIFY_ONLY -eq '1') { return 'refused' }
     $owner = $acl.GetOwner($sid)
     if ($owner -ne $me) {
       # 提权创建时默认所有者可能是内置管理员组。只接收当前用户默认位置下仍保持继承权限的空目录。
@@ -67,7 +68,7 @@ export async function protectRoot(dir, verifyOnly = false) {
       $me,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
     [IO.Directory]::SetAccessControl($path, $acl)
     if (Confirm-PrivateRoot ([IO.Directory]::GetAccessControl($path))) { return 'ok' }
-  `, { CQI_PRIVATE: dir, CQI_VERIFY_ONLY: verifyOnly ? "1" : "0" });
+  `, { CODEX_HUB_PRIVATE: dir, CODEX_HUB_VERIFY_ONLY: verifyOnly ? "1" : "0" });
   if (result === "refused") throw new Error("无法确认数据目录归属，已保留原目录及权限：" + dir);
   if (result !== "ok") throw new Error("未能确认数据目录的私有权限，已停止启动：" + dir);
 }
@@ -141,8 +142,8 @@ export async function knownDesktop(path) {
 export async function previousDesktopRunning() {
   return (await powershell(String.raw`
     $running = Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='Codex.exe'"
-    if ($running | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:CQI_OLD_DESKTOP, [StringComparison]::OrdinalIgnoreCase) }) { 'yes' }
-  `, { CQI_OLD_DESKTOP: previousCopies + "\\" })) === "yes";
+    if ($running | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:CODEX_HUB_OLD_DESKTOP, [StringComparison]::OrdinalIgnoreCase) }) { 'yes' }
+  `, { CODEX_HUB_OLD_DESKTOP: previousCopies + "\\" })) === "yes";
 }
 
 // 仅从已安装的 Hub 启动后整理原版入口。未知安装目录和用户自建快捷方式均保留。
@@ -168,20 +169,20 @@ export async function retirePreviousInstaller() {
         $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         $_.Name -notin @('Codex Quota Direct.exe', 'AppIcon.ico', 'NODE_LICENSE.txt', 'Uninstall.exe')
       }) { return }
-      [IO.Directory]::Move($old, $env:CQI_INSTALL_BACKUP)
+      [IO.Directory]::Move($old, $env:CODEX_HUB_INSTALL_BACKUP)
     }
-    if (![IO.File]::Exists($env:CQI_INSTALL_BACKUP + '\Codex Quota Direct.exe')) { return }
+    if (![IO.File]::Exists($env:CODEX_HUB_INSTALL_BACKUP + '\Codex Quota Direct.exe')) { return }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($place in @('Programs','DesktopDirectory')) {
       $folder = [Environment]::GetFolderPath($place)
       if (!$folder) { continue }
       $link = [IO.Path]::Combine($folder, 'Codex Quota Direct.lnk')
-      if ([IO.File]::Exists($link) -and $shell.CreateShortcut($link).TargetPath -in @($exe, ($env:CQI_INSTALL_BACKUP + '\Codex Quota Direct.exe'))) {
+      if ([IO.File]::Exists($link) -and $shell.CreateShortcut($link).TargetPath -in @($exe, ($env:CODEX_HUB_INSTALL_BACKUP + '\Codex Quota Direct.exe'))) {
         Remove-Item -LiteralPath $link
       }
     }
     $registry.DeleteSubKey($base + 'CodexQuotaDirect', $false)
-  `, { CQI_INSTALL_BACKUP: join(localData, "Codex Hub", "previous-installer") });
+  `, { CODEX_HUB_INSTALL_BACKUP: join(localData, "Codex Hub", "previous-installer") });
 }
 
 export async function tcpOwners(port, loopbackOnly = false) {
@@ -211,6 +212,6 @@ export async function windowsLegacyRunning() {
 export async function executableInUse(path) {
   return (await powershell(String.raw`
     $workers = Get-CimInstance Win32_Process -Filter "Name='worker.exe'"
-    if ($workers | Where-Object { !$_.ExecutablePath -or $_.ExecutablePath -eq $env:CQI_WORKER }) { 'yes' }
-  `, { CQI_WORKER: path })) === "yes";
+    if ($workers | Where-Object { !$_.ExecutablePath -or $_.ExecutablePath -eq $env:CODEX_HUB_WORKER }) { 'yes' }
+  `, { CODEX_HUB_WORKER: path })) === "yes";
 }

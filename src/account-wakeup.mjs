@@ -64,7 +64,7 @@ export class AccountWakeupManager {
   close() {
     clearTimeout(this.timer);
     this.timer = null;
-    this.abortController.abort(new Error("注入器已停止"));
+    this.abortController.abort(new Error("Codex Hub 已停止"));
   }
 
   getViewModel(accountId) {

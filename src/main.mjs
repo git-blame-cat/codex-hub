@@ -40,7 +40,7 @@ async function reportLaunchError(message) {
 }
 
 async function startPanel(explicit, release, expectedPages = [], previousWidget) {
-  const { Panel } = await import("./injector.mjs");
+  const { Panel } = await import("./panel.mjs");
   const panel = new Panel();
   if (previousWidget) panel.widget = previousWidget;
   let ending = false, listener;
@@ -210,7 +210,7 @@ async function openInstalled(path) {
 async function devSession(session) {
   let unlock, expectedPages, previousWidget;
   if (!session) {
-    await Promise.all([import("./injector.mjs"), import("./usage/service.mjs")]);
+    await Promise.all([import("./panel.mjs"), import("./usage/service.mjs")]);
   }
   async function handle(message) {
     if (message.op === "activate" && !session) {
@@ -398,7 +398,7 @@ async function run() {
 }
 
 run().then(async () => {
-  if (role === "--installed" && process.connected) process.send({ phase: "active" });
+  if (role === "--installed" && !process.exitCode && process.connected) process.send({ phase: "active" });
   if (role === "--explicit-start" && !process.exitCode && isSea() && process.platform === "win32") {
     await retirePreviousInstaller().catch(() => {});
   }

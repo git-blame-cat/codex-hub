@@ -6,17 +6,17 @@ const CONTINUATION_OUTPUT_TOKENS = 1_024;
 
 const IMAGE_OUTPUT_TOKENS = 256;
 
-const PROBE_TOOL_NAME = "codex_quota_capability_probe";
+const PROBE_TOOL_NAME = "codex_hub_capability_probe";
 
-const PROBE_CUSTOM_TOOL_NAME = "codex_quota_custom_probe";
+const PROBE_CUSTOM_TOOL_NAME = "codex_hub_custom_probe";
 
 const PROBE_APPLY_PATCH_TOOL_NAME = "apply_patch";
 
-const PROBE_NAMESPACE_NAME = "codex_quota_namespace";
+const PROBE_NAMESPACE_NAME = "codex_hub_namespace";
 
-const PROBE_NAMESPACE_TOOL_NAME = "codex_quota_namespace_probe";
+const PROBE_NAMESPACE_TOOL_NAME = "codex_hub_namespace_probe";
 
-const PROBE_PARALLEL_TOOL_NAMES = ["codex_quota_parallel_left", "codex_quota_parallel_right"];
+const PROBE_PARALLEL_TOOL_NAMES = ["codex_hub_parallel_left", "codex_hub_parallel_right"];
 
 const PROBE_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 

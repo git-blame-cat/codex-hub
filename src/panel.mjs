@@ -8,7 +8,7 @@ import { Accounts } from "./accounts/schedule.mjs";
 import { ExtraModelManager } from "./extra-model-manager.mjs";
 import { Usage } from "./usage/client.mjs";
 import { Instances } from "./instances/manager.mjs";
-import { Pages } from "./injector/pages.mjs";
+import { Pages } from "./panel/pages.mjs";
 import { Updater } from "./updater/index.mjs";
 import { dataRoot, legacyRunning, readJson, writeJson } from "./platform.mjs";
 import { showLaunchError } from "./windows.mjs";
@@ -228,7 +228,7 @@ export class Panel {
       case "app-update-check": return this.updater.check(true);
       case "app-update-install": return this.updater.request(a.version);
       case "extra-platform-models-refresh": return this.models.refreshPresetModels(a.platform, a.id);
-      case "extra-model-detect": return this.models.detectModel(a.platform, a.modelId, { requestId: a.requestId });
+      case "extra-model-detect": this.models.beginModelDetection(a.platform, a.modelId, { requestId: a.requestId }); return;
       case "extra-deepseek-refresh-balance": return this.balance(true);
       case "extra-platform-save":
       case "extra-platform-remove":
@@ -323,7 +323,7 @@ export class Panel {
     try {
       const next = await loadDevWidget(dirname(dirname(process.argv[1])));
       for (const page of this.pages.connections.values()) {
-        await page.cdp.evaluate("window.__codexQuotaWidget?.destroy()");
+        await page.cdp.evaluate("window.__codexHubWidget?.destroy();window.__codexQuotaWidget?.destroy()");
         page.session.reset();
       }
       this.widget = next;

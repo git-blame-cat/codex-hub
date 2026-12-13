@@ -18,7 +18,7 @@ export async function sendWakeupRequest(getCredentials, signal, {
   signal.throwIfAborted();
   const executable = await resolveExecutable();
   signal.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), "codex-quota-wakeup-"));
+  const directory = await mkdtemp(join(tmpdir(), "codex-hub-wakeup-"));
   let child;
   let childClosed;
   let onExit;
@@ -160,7 +160,7 @@ export async function sendWakeupRequest(getCredentials, signal, {
     if (requestSignal.aborted) onAbort();
 
     await rpc("initialize", {
-      clientInfo: { name: "codex_quota_wakeup", version: packageJson.version },
+      clientInfo: { name: "codex_hub_wakeup", version: packageJson.version },
       capabilities: { experimentalApi: true },
     });
     send({ method: "initialized", params: {} });
@@ -183,7 +183,7 @@ export async function sendWakeupRequest(getCredentials, signal, {
       .sort((left, right) =>
         (left.rates.ordinaryInput + left.rates.output) - (right.rates.ordinaryInput + right.rates.output));
     const model = priced[0]?.model;
-    if (!model) throw new Error("此账号可用模型均缺少价格配置，无法选择最低价唤醒模型，请更新注入器后重试");
+    if (!model) throw new Error("此账号可用模型均缺少价格配置，无法选择最低价唤醒模型，请更新 Codex Hub 后重试");
     const efforts = model.supportedReasoningEfforts?.map((item) => item.reasoningEffort) ?? [];
     const effort = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
       .find((value) => efforts.includes(value)) ?? model.defaultReasoningEffort;

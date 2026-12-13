@@ -16,7 +16,7 @@ export async function loadDevWidget(root) {
     }
   }
   await visit("widget");
-  const snapshot = await mkdtemp(join(tmpdir(), "codex-quota-widget-"));
+  const snapshot = await mkdtemp(join(tmpdir(), "codex-hub-widget-"));
   let widget;
   try {
     for (const [relative, content] of sources) {

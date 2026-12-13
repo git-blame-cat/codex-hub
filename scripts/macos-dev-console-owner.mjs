@@ -23,7 +23,7 @@ export async function claimConsole(logRoot, { onReplaced, onError } = {}) {
     }).catch(error => { close(); onError(error); });
   };
   // Observe atomic replacements. Each helper stops only its own console;
-  // no foreign PID or injector process is terminated.
+  // no foreign PID or panel process is terminated.
   const watcher = watch(logRoot, (_event, file) => { if (!file || String(file) === name) check(); });
   watcher.on('error', error => { close(); onError(error); });
   try {

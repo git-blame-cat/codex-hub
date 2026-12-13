@@ -12,39 +12,39 @@ function widgetInstallExpression() {
 }
 
 function widgetRuntimeVersionExpression() {
-  return "window.__codexQuotaWidget?.version ?? null";
+  return "window.__codexHubWidget?.version ?? null";
 }
 
 function widgetUpdateExpression(data) {
-  return `window.__codexQuotaWidget?.update(${JSON.stringify(data)})`;
+  return `window.__codexHubWidget?.update(${JSON.stringify(data)})`;
 }
 
 function widgetUpdateExpressionJson(serializedData, revision = null) {
   const revisionArgument = revision == null ? "" : `,${JSON.stringify(revision)}`;
-  return `window.__codexQuotaWidget?.update(${String(serializedData)}${revisionArgument})`;
+  return `window.__codexHubWidget?.update(${String(serializedData)}${revisionArgument})`;
 }
 
 function widgetTokenUsageUpdateExpressionJson(serializedTokenUsage, revision = null) {
   const revisionArgument = revision == null ? "" : `,${JSON.stringify(revision)}`;
-  return `window.__codexQuotaWidget?.updateTokenUsage(${String(serializedTokenUsage)}${revisionArgument})`;
+  return `window.__codexHubWidget?.updateTokenUsage(${String(serializedTokenUsage)}${revisionArgument})`;
 }
 
 function widgetExtraModelsUpdateExpressionJson(serializedExtraModels, revision = null) {
   const revisionArgument = revision == null ? "" : `,${JSON.stringify(revision)}`;
-  return `window.__codexQuotaWidget?.updateExtraModels(${String(serializedExtraModels)}${revisionArgument})`;
+  return `window.__codexHubWidget?.updateExtraModels(${String(serializedExtraModels)}${revisionArgument})`;
 }
 
 function widgetNetworkUpdateExpressionJson(serializedNetwork) {
-  return `window.__codexQuotaWidget?.updateNetwork(${String(serializedNetwork)})`;
+  return `window.__codexHubWidget?.updateNetwork(${String(serializedNetwork)})`;
 }
 
 function widgetTokenUsageDeltaUpdateExpressionJson(serializedDelta, revision = null) {
   const revisionArgument = revision == null ? "" : `,${JSON.stringify(revision)}`;
-  return `window.__codexQuotaWidget?.updateTokenUsageDelta(${String(serializedDelta)}${revisionArgument})`;
+  return `window.__codexHubWidget?.updateTokenUsageDelta(${String(serializedDelta)}${revisionArgument})`;
 }
 
 function widgetClaimActionExpression() {
-  return "window.__codexQuotaWidget?.claim?.() ?? null";
+  return "window.__codexHubWidget?.claim?.() ?? null";
 }
 
 function serializeWidgetFeatures() {

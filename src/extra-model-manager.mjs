@@ -220,7 +220,20 @@ export class ExtraModelManager {
     return this.getViewModel();
   }
 
-  async detectModel(input, modelId, { requestId = randomUUID() } = {}) {
+  beginModelDetection(input, modelId, { requestId = randomUUID() } = {}) {
+    const task = this.#prepareModelDetection(input, modelId, requestId);
+    const promise = this.#runModelDetection(task);
+    this.probeTasks ??= new Set();
+    this.probeTasks.add(promise);
+    promise.finally(() => this.probeTasks.delete(promise));
+    return promise;
+  }
+
+  detectModel(input, modelId, options = {}) {
+    return this.beginModelDetection(input, modelId, options);
+  }
+
+  #prepareModelDetection(input, modelId, requestId) {
     const platform = normalizePlatformInput({ ...input, enabled: false,
       models: (input?.models ?? []).filter(model => model.id === modelId) });
     const model = platform.models.find(item => item.id === modelId);
@@ -239,7 +252,6 @@ export class ExtraModelManager {
     const detection = { requestId, platformId: platform.id, modelId, status: "loading", operation: null };
     this.modelDetections.set(key, detection);
     let stage = "starting";
-    let requestCount = 0;
     const progress = detail => {
       if (this.modelDetections.get(key) !== detection) return;
       stage = detail?.stage ?? stage;
@@ -250,6 +262,17 @@ export class ExtraModelManager {
       this.#notifyChange();
     };
     progress();
+    return {
+      platform, modelId, model, targetFingerprint, key, startRevision,
+      controller, detection, requestId, progress, getStage: () => stage,
+    };
+  }
+
+  async #runModelDetection({
+    platform, modelId, model, targetFingerprint, key, startRevision,
+    controller, detection, requestId, progress, getStage,
+  }) {
+    let requestCount = 0;
     let result;
     try {
       const detected = await this.probeModel({ baseUrl: platform.baseUrl, apiKey: platform.apiKey,
@@ -278,7 +301,7 @@ export class ExtraModelManager {
     const compatibility = result.model?.compatibility;
     const report = { platformId: platform.id, modelId, targetFingerprint, requestId,
       probeVersion: MODEL_CAPABILITY_PROBE_VERSION, requestCount,
-      status: result.status, message: result.message, stage, checkedAt: this.now(),
+      status: result.status, message: result.message, stage: getStage(), checkedAt: this.now(),
       warnings: compatibility?.warnings ?? [],
       image: compatibility ? { status: compatibility.imageStatus, supportsImage: compatibility.supportsImage,
         protocol: compatibility.routes?.imageInput ?? compatibility.protocol, detail: compatibility.imageDetail } : null };

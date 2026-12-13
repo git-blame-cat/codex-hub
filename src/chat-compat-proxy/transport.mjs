@@ -51,4 +51,20 @@ function writeError(response, statusCode, message) {
   response.end(JSON.stringify({ error: { message: statusCode === 502 ? "上游请求或协议转换失败" : message } }));
 }
 
-export { writeError, forwardUpstreamError, normalizedHeaders, forwardClientCancellation, readBodyText, extractErrorMessage, writeSse };
+function pipeSseBlocks(upstream, { onBlock, onEnd, onError }) {
+  let pending = "";
+  upstream.setEncoding("utf8");
+  upstream.on("data", (chunk) => {
+    pending += chunk;
+    const blocks = pending.split(/\r?\n\r?\n/);
+    pending = blocks.pop() ?? "";
+    for (const block of blocks) onBlock(block);
+  });
+  upstream.once("end", () => {
+    if (pending.trim()) onBlock(pending);
+    onEnd();
+  });
+  upstream.once("error", onError);
+}
+
+export { writeError, forwardUpstreamError, normalizedHeaders, forwardClientCancellation, readBodyText, extractErrorMessage, writeSse, pipeSseBlocks };

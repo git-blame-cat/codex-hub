@@ -87,7 +87,7 @@ function createHttpError(message, status) {
 
 function createOAuthCancelledError() {
   const error = new Error("OpenAI OAuth 授权已取消");
-  error.code = "CODEX_QUOTA_OAUTH_CANCELLED";
+  error.code = "CODEX_HUB_OAUTH_CANCELLED";
   return error;
 }
 

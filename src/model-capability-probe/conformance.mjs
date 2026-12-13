@@ -84,7 +84,7 @@ async function probeCodexConformance(
   toolChoiceRequestFields = {},
   responsesTools = {},
 ) {
-  const input = "Call codex_quota_capability_probe once with value codex-conformance.";
+  const input = `Call ${PROBE_TOOL_NAME} once with value codex-conformance.`;
   const responsesRequest = createResponsesBridgeRequest(request, {
     nativeCustomTools: responsesTools.customTools === "native"
       ? ["*"]

@@ -54,7 +54,7 @@
       const packageJson = await fetch("/package.json").then((response) => response.json());
       installQuotaWidget();
       const now = Math.floor(Date.now() / 1000);
-      window.__codexQuotaWidget.update({
+      window.__codexHubWidget.update({
         version: packageJson.version,
         currentAccountId: "account-1",
         accounts: [

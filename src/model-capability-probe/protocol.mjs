@@ -6,7 +6,7 @@ import { hasResponseContinuation, responseOutput, findResponseToolCall, stripRea
 async function probeResponses(request, modelId) {
   const firstRequest = {
     model: modelId,
-    input: "Call codex_quota_capability_probe once with value probe. Do not answer directly.",
+    input: `Call ${PROBE_TOOL_NAME} once with value probe. Do not answer directly.`,
     tools: [TOOL_DEFINITION],
     tool_choice: { type: "function", name: PROBE_TOOL_NAME },
     max_output_tokens: 512,
@@ -258,7 +258,7 @@ async function probeChat(request, modelId) {
     model: modelId,
     messages: [{
       role: "user",
-      content: "Call codex_quota_capability_probe once with value probe. Do not answer directly.",
+      content: `Call ${PROBE_TOOL_NAME} once with value probe. Do not answer directly.`,
     }],
     tools,
     tool_choice: { type: "function", function: { name: PROBE_TOOL_NAME } },
@@ -291,7 +291,7 @@ async function probeChat(request, modelId) {
   const second = await request("chat/completions", {
     model: modelId,
     messages: [
-      { role: "user", content: "Call codex_quota_capability_probe once with value probe. Do not answer directly." },
+      { role: "user", content: `Call ${PROBE_TOOL_NAME} once with value probe. Do not answer directly.` },
       assistant,
       { role: "tool", tool_call_id: call.id, content: "probe-result" },
     ],

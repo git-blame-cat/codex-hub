@@ -118,7 +118,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
     const id = enqueue({ type: 'statistics', ...query });
     us[tab + 'RequestId'] = id;
     us[tab + 'Loading'] = Boolean(id);
-    us[tab + 'Error'] = id ? '' : '后台守护进程未连接，请确认注入器运行正常';
+    us[tab + 'Error'] = id ? '' : '后台守护进程未连接，请确认 Codex Hub 运行正常';
     renderUsageStatsModal();
   }
 
@@ -1200,7 +1200,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
           ? `<div class="aq-us-empty">当前筛选条件下暂无${us.historyOnlyActual ? ' 100%→0% 实测' : ''}周期记录，可调整筛选条件查看。</div>`
           : `<div class="aq-us-empty">
             暂无账户额度周期记录。<br/>
-            注入器会自动追踪当前登录账号的实时消耗：周期内消耗达到 <strong>5h 10% / 周 5%</strong> 即生成<strong>推算</strong>满额，从 <strong>100% 连续用至 0%</strong> 自动记录为官方<strong>实测</strong>并归档至此处。
+            Codex Hub 会自动追踪当前登录账号的实时消耗：周期内消耗达到 <strong>5h 10% / 周 5%</strong> 即生成<strong>推算</strong>满额，从 <strong>100% 连续用至 0%</strong> 自动记录为官方<strong>实测</strong>并归档至此处。
           </div>`;
 
     return `

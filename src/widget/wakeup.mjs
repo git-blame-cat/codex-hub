@@ -8,7 +8,7 @@ function createWakeup({ state, render, renderPanelControls, captureDetailPanelBa
     if (!accounts.length) return `${header}<div class="empty">添加 OAuth 账号后可配置每日唤醒；API Key 账号不支持此功能</div>`;
     return `${header}
       <section class="provider-summary">
-        <div class="provider-note">每天按电脑本地时区执行，可添加多个时刻。需要保持 Codex 和注入器运行；关闭或长时间休眠后不补发错过的时刻。</div>
+        <div class="provider-note">每天按电脑本地时区执行，可添加多个时刻。需要保持 Codex 和 Codex Hub 运行；关闭或长时间休眠后不补发错过的时刻。</div>
         <div class="provider-note">自动使用可用的最低价模型及最低推理强度。手动唤醒无需开启定时；多个账号依次执行。</div>
       </section>
       <div class="account-list">${accounts.map((account) => renderWakeupAccount(account, busy)).join("")}</div>`;

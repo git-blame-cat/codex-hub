@@ -36,7 +36,7 @@ echo "Starting Codex Hub development version..."
 echo "面板日志保存在 $RUNTIME_LOG，关闭终端只会停止显示日志。"
 tail -n 0 -F "$RUNTIME_LOG" &
 runtime_tail_pid=$!
-nohup /bin/bash "$SCRIPT_DIR/scripts/start-injector-macos.sh" >>"$RUNTIME_LOG" 2>&1 < /dev/null &
+nohup /bin/bash "$SCRIPT_DIR/scripts/start-hub-macos.sh" >>"$RUNTIME_LOG" 2>&1 < /dev/null &
 launcher_pid=$!
 set +e
 wait "$launcher_pid"

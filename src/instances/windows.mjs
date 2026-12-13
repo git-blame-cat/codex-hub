@@ -6,7 +6,7 @@ export const listeners = port => tcpOwners(port, true);
 async function processes(filter) {
   const output = await powershell(String.raw`
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $items = @(Get-CimInstance Win32_Process -Filter $env:CQI_PROCESS_FILTER | ForEach-Object {
+    $items = @(Get-CimInstance Win32_Process -Filter $env:CODEX_HUB_PROCESS_FILTER | ForEach-Object {
       if ($_.ExecutablePath -and $_.CommandLine -and $_.CommandLine -notmatch '--type=|crashpad_handler') {
         $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid
         if ($owner.Sid -eq $me) {
@@ -16,7 +16,7 @@ async function processes(filter) {
       }
     })
     ConvertTo-Json -InputObject $items -Compress
-  `, { CQI_PROCESS_FILTER: filter });
+  `, { CODEX_HUB_PROCESS_FILTER: filter });
   return JSON.parse(output);
 }
 
@@ -60,20 +60,20 @@ export async function inspect(profile, entry) {
 export async function focus(profile, entry) {
   if (!await inspect(profile, entry)) throw new Error("桌面实例已变化");
   await powershell(String.raw`
-    $p = Get-Process -Id ([int]$env:CQI_PID)
-    if ([Math]::Abs($p.StartTime.ToUniversalTime().Ticks - [long]$env:CQI_STARTED) -ge 10000) { throw 'Desktop changed' }
+    $p = Get-Process -Id ([int]$env:CODEX_HUB_PID)
+    if ([Math]::Abs($p.StartTime.ToUniversalTime().Ticks - [long]$env:CODEX_HUB_STARTED) -ge 10000) { throw 'Desktop changed' }
     $shell = New-Object -ComObject WScript.Shell
     if (!$shell.AppActivate($p.Id)) { throw 'Unable to focus desktop' }
-  `, { CQI_PID: String(entry.pid), CQI_STARTED: entry.started });
+  `, { CODEX_HUB_PID: String(entry.pid), CODEX_HUB_STARTED: entry.started });
 }
 
 export async function requestQuit(profile, entry) {
   if (!(await inspect(profile, entry))?.attached) throw new Error("桌面实例已变化");
   await powershell(String.raw`
-    $p = Get-Process -Id ([int]$env:CQI_PID)
-    if ([Math]::Abs($p.StartTime.ToUniversalTime().Ticks - [long]$env:CQI_STARTED) -ge 10000) { throw 'Desktop changed' }
+    $p = Get-Process -Id ([int]$env:CODEX_HUB_PID)
+    if ([Math]::Abs($p.StartTime.ToUniversalTime().Ticks - [long]$env:CODEX_HUB_STARTED) -ge 10000) { throw 'Desktop changed' }
     if (!$p.CloseMainWindow() -or !$p.WaitForExit(10000)) { throw 'Desktop still running' }
-  `, { CQI_PID: String(entry.pid), CQI_STARTED: entry.started }).catch(() => {
+  `, { CODEX_HUB_PID: String(entry.pid), CODEX_HUB_STARTED: entry.started }).catch(() => {
     throw new Error("目标仍在运行，没有强制退出");
   });
 }

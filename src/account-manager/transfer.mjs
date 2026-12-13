@@ -145,7 +145,7 @@ async function transferAccounts({ mode, accountIds, currentAccountId, destinatio
     if (destination === "clipboard") {
       await copyMigration(json);
     } else {
-      const fileName = `codex-quota-${mode}-${exportedAt.toISOString().replace(/[:.]/g, "-")}.json`;
+      const fileName = `codex-hub-${mode}-${exportedAt.toISOString().replace(/[:.]/g, "-")}.json`;
       exportPath = join(exportDirectory, fileName);
       await atomicWrite(exportPath, json + "\n");
     }

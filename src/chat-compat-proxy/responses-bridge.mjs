@@ -2,7 +2,7 @@ import { request as requestHttp } from "node:http";
 import { request as requestHttps } from "node:https";
 import { translateResponsesPayload, createResponsesToolStreamTranslator } from "../responses-tool-adapter.mjs";
 import { text } from "./contract.mjs";
-import { forwardUpstreamError, normalizedHeaders, forwardClientCancellation, writeError, readBodyText, extractErrorMessage, writeSse } from "./transport.mjs";
+import { forwardUpstreamError, normalizedHeaders, forwardClientCancellation, writeError, readBodyText, extractErrorMessage, writeSse, pipeSseBlocks } from "./transport.mjs";
 
 function forwardResponsesToolRequest(requestHeaders, response, targetUrl, prepared, history) {
   const body = Buffer.from(JSON.stringify(prepared.body));
@@ -47,9 +47,7 @@ async function forwardResponsesToolJson(upstream, response, prepared, history) {
 
 function pipeResponsesToolStream(upstream, response, prepared, history) {
   const translator = createResponsesToolStreamTranslator(prepared.plan);
-  let pending = "";
   let failed = false;
-  upstream.setEncoding("utf8");
   const acceptBlock = (block) => {
     if (failed || !block.trim()) return;
     const lines = block.split(/\r?\n/);
@@ -85,28 +83,22 @@ function pipeResponsesToolStream(upstream, response, prepared, history) {
       });
     }
   };
-  upstream.on("data", (chunk) => {
-    pending += chunk;
-    const blocks = pending.split(/\r?\n\r?\n/);
-    pending = blocks.pop() ?? "";
-    for (const block of blocks) acceptBlock(block);
-  });
-  upstream.once("end", () => {
-    if (pending.trim()) acceptBlock(pending);
-    response.end();
-  });
-  upstream.once("error", (error) => {
-    if (!response.destroyed && !failed) {
-      writeSse(response, "response.failed", {
-        type: "response.failed",
-        response: {
-          status: "failed",
-          error: { type: "upstream_error", message: `Responses 流中断：${error.message}` },
-          output: [],
-        },
-      });
-    }
-    response.end();
+  pipeSseBlocks(upstream, {
+    onBlock: acceptBlock,
+    onEnd: () => response.end(),
+    onError(error) {
+      if (!response.destroyed && !failed) {
+        writeSse(response, "response.failed", {
+          type: "response.failed",
+          response: {
+            status: "failed",
+            error: { type: "upstream_error", message: `Responses 流中断：${error.message}` },
+            output: [],
+          },
+        });
+      }
+      response.end();
+    },
   });
 }
 
