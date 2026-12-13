@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_RUNTIME_VERSION: 22.23.1
+  NODE_RUNTIME_VERSION: 26.15.0
 
 jobs:
   release-notes:
@@ -29,7 +29,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22.23.1
+          node-version: ${{ env.NODE_RUNTIME_VERSION }}
 
       - name: Validate version release notes
         shell: bash
@@ -65,7 +65,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22.23.1
+          node-version: ${{ env.NODE_RUNTIME_VERSION }}
           cache: npm
 
       - name: Install build dependencies
@@ -196,7 +196,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22.23.1
+          node-version: ${{ env.NODE_RUNTIME_VERSION }}
 
       - name: Create update manifest
         env:

@@ -1,10 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import process from "node:process";
 
 import { build } from "esbuild";
-import { assertSuccessfulPostject, stripWindowsAuthenticode } from "./windows-sea-support.mjs";
+import { stripWindowsAuthenticode } from "./windows-sea-support.mjs";
 
 const options = parseOptions(process.argv.slice(2));
 const root = resolve(import.meta.dirname, "..");
@@ -13,7 +13,6 @@ const nodeBinary = resolve(options.nodeBinary);
 const workDir = resolve(root, "build", `sea-${process.platform}-${process.arch}`);
 const bundle = resolve(workDir, "launcher.cjs");
 const configPath = resolve(workDir, "sea-config.json");
-const blob = resolve(workDir, "sea-prep.blob");
 
 await rm(workDir, { recursive: true, force: true });
 await mkdir(workDir, { recursive: true });
@@ -25,61 +24,35 @@ await build({
   bundle: true,
   platform: "node",
   format: "cjs",
-  target: "node22",
+  target: "node26",
   sourcemap: false,
   minify: false,
   legalComments: "none",
 });
 
+// Node 26 原生注入在 Windows 上不会剥除官方签名，须先清理临时副本以免破坏 PE 证书表。
+let executable = nodeBinary;
+if (process.platform === "win32") {
+  executable = resolve(workDir, "node-stripped.exe");
+  await copyFile(nodeBinary, executable);
+  await stripWindowsAuthenticode(executable);
+}
+
 await writeFile(configPath, JSON.stringify({
   main: bundle,
-  output: blob,
+  executable,
+  output,
   disableExperimentalSEAWarning: true,
   useSnapshot: false,
   useCodeCache: false,
 }, null, 2));
 
-// Windows 构建机用与目标相同版本的宿主 Node 生成无快照、无代码缓存的通用载荷。
-const generator = process.platform === "win32" ? process.execPath : nodeBinary;
-execFileSync(generator, ["--experimental-sea-config", configPath], {
+// Windows 交叉构建复用宿主 Node，macOS 调用官方二进制以避免精简构建缺少 SEA 能力。
+const builder = process.platform === "win32" ? process.execPath : nodeBinary;
+execFileSync(builder, ["--build-sea", configPath], {
   cwd: root,
   stdio: "inherit",
 });
-await copyFile(nodeBinary, output);
-
-if (process.platform === "darwin") {
-  execFileSync("/usr/bin/codesign", ["--remove-signature", output], {
-    stdio: "ignore",
-  });
-} else if (process.platform === "win32") {
-  await stripWindowsAuthenticode(output);
-}
-
-const postjectCli = resolve(root, "node_modules", "postject", "dist", "cli.js");
-const postjectArgs = [
-  postjectCli,
-  output,
-  "NODE_SEA_BLOB",
-  blob,
-  "--sentinel-fuse",
-  "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2",
-];
-if (process.platform === "darwin") {
-  postjectArgs.push("--macho-segment-name", "NODE_SEA");
-}
-if (process.platform === "win32") {
-  const postjectResult = spawnSync(process.execPath, postjectArgs, {
-    cwd: root,
-    encoding: "utf8",
-    windowsHide: true,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (postjectResult.stdout) process.stdout.write(postjectResult.stdout);
-  if (postjectResult.stderr) process.stderr.write(postjectResult.stderr);
-  assertSuccessfulPostject(postjectResult);
-} else {
-  execFileSync(process.execPath, postjectArgs, { cwd: root, stdio: "inherit" });
-}
 
 if (process.platform === "darwin") {
   await chmod(output, 0o755);

@@ -44,19 +44,3 @@ export async function stripWindowsAuthenticode(filePath) {
 
   await writeFile(filePath, image);
 }
-
-export function assertSuccessfulPostject(result) {
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`postject exited with code ${result.status}.`);
-  const output = stripAnsi(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);
-  if (/Relocation corrupted|(?:^|\n)\s*(?:error|fatal):/i.test(output)) {
-    throw new Error("postject reported a corrupted Windows PE relocation or another fatal error.");
-  }
-  if (!/Injection done!/i.test(output)) {
-    throw new Error("postject did not confirm that the SEA blob was injected.");
-  }
-}
-
-function stripAnsi(value) {
-  return value.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
-}
