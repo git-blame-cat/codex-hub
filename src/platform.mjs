@@ -20,9 +20,10 @@ export const runtimeArgs = isSea() ? [] : [process.argv[1]];
 export const defaultAccountDataDir = () => dataRoot;
 export const applications = ["/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", "/Applications/Codex.app/Contents/MacOS/Codex"];
 
-export async function resolveCodexExecutable() {
-  if (windows) return resolveWindowsDesktop();
+export async function resolveCodexExecutable(preferred) {
+  if (windows) return resolveWindowsDesktop(preferred);
   for (const path of applications) {
+    if (preferred && path !== preferred) continue;
     if (await access(path, constants.X_OK).then(() => true, () => false)) return path;
   }
   throw new Error("未找到官方 ChatGPT 或 Codex 桌面");

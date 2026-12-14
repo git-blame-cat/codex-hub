@@ -53,11 +53,12 @@ export async function officialProcess() {
     if (!match) continue;
     const cmd = match[2];
     const executable = applications.find(path => cmd === path || cmd.startsWith(path + " "));
-    if (!executable || cmd.includes("--user-data-dir=") || cmd.includes("--type=")) continue;
+    if (!executable || /--(?:user-data-dir|type)(?:=|\s|$)/.test(cmd)) continue;
     const item = await identity(+match[1]);
+    const port = cmd.match(/(?:^|\s)--remote-debugging-port(?:=|\s+)(\d+)(?:\s|$)/)?.[1];
     if (item && item.command === cmd) found.push({
       pid: item.pid, started: item.started, executable,
-      port: Number(cmd.match(/--remote-debugging-port=(\d+)/)?.[1]) || null,
+      port: port === undefined ? null : Number(port),
     });
   }
   if (found.length > 1) throw new Error("官方实例归属不明，未自动接管");
@@ -92,11 +93,44 @@ async function nativeAction(profile, entry, action) {
 
 export const focus = (p, entry) => nativeAction(p, entry, "activateWithOptions(2)");
 
+export async function confirmRestart(message) {
+  const { stdout } = await run("/usr/bin/osascript", ["-e", `
+    on run argv
+      activate
+      try
+        set choice to display dialog (item 1 of argv) with title "Codex Hub" buttons {"强制重启", "取消"} default button "取消" cancel button "取消" with icon caution
+        if button returned of choice is "强制重启" then return "restart"
+      on error number -128
+        return "cancel"
+      end try
+    end run
+  `, message]);
+  return stdout.trim() === "restart";
+}
+
+export async function showLaunchError(message) {
+  await run("/usr/bin/osascript", ["-e", `
+    on run argv
+      activate
+      display alert "Codex Hub" message (item 1 of argv) as warning giving up after 12
+    end run
+  `, message]).catch(() => {});
+}
+
+export async function forceQuit(entry) {
+  process.kill(entry.pid, "SIGKILL");
+  await waitForExit(entry, "官方窗口未退出，已停止重启");
+}
+
 export async function requestQuit(profile, entry) {
   await nativeAction(profile, entry, "terminate");
+  await waitForExit(entry, "目标仍在运行，没有强制退出");
+}
+
+async function waitForExit(entry, failure) {
   for (let i = 0; i < 80; i++) {
     await delay(250);
     if (!await identity(entry.pid)) return;
   }
-  throw new Error("目标仍在运行，没有强制退出");
+  throw new Error(failure);
 }

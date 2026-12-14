@@ -12,7 +12,7 @@ import { cleanRemovedPlatform, pendingPlatformCleanups } from "./instances/cache
 import { Pages } from "./panel/pages.mjs";
 import { Updater } from "./updater/index.mjs";
 import { dataRoot, legacyRunning, readJson, writeJson } from "./platform.mjs";
-import { showLaunchError } from "./windows.mjs";
+import { showLaunchError } from "./instances/desktop.mjs";
 import { hash } from "./instances/local.mjs";
 
 export class Panel {
@@ -78,31 +78,32 @@ export class Panel {
     this.modelView = this.models.getViewModel();
     this.models.onChange(view => { this.modelView = view; this.changed(); });
     await this.updater.load();
-    if (explicit) {
-      let warning;
-      try {
-        const entry = await this.instances.open("official");
-        if (!entry.port) warning = "现有官方窗口未开启调试端口。请在下次正常退出后通过 1.x 启动，当前任务未受影响。";
-      } catch {
-        warning = "无法打开或聚焦官方窗口。请确认已安装随附 Codex CLI 的桌面客户端。现有任务保持运行。";
-      }
-      if (warning) {
-        console.error(warning);
-        if (process.platform === "win32" && isSea()) void showLaunchError(warning);
-      }
-    }
     await this.discover();
     // 开发版接管失败时由旧进程恢复，不让缺少原窗口的新面板启动账号调度。
     if (expectedPages.some(key => !this.pages.connections.has(key))) {
       throw new Error("新面板未能接入原有窗口");
     }
-    this.followStartup("official");
+    if (explicit) void this.openFromLauncher();
+    else this.followStartup("official");
     void this.accounts.connect();
     void this.balance();
     this.started = true;
     this.updater.start();
     this.health = setInterval(() => void this.discover(), 15000);
     this.balanceTimer = setInterval(() => void this.balance(), 300000);
+  }
+
+  // 首次启动与再次点击共用入口。等待用户确认不占用启动器的交接或控制连接。
+  async openFromLauncher() {
+    if (this.instances.opening.has("official") || this.restarting === "official") return;
+    try {
+      await this.instances.open("official", { fromLauncher: true });
+      this.followStartup("official");
+    } catch {
+      const message = "未能打开官方窗口。请检查 Codex 是否已安装、窗口是否已变化，然后重新打开 Codex Hub。";
+      console.error(message);
+      if (isSea()) await showLaunchError(message);
+    }
   }
 
   followStartup(id) {

@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { unlink } from "node:fs/promises";
 import pkg from "../../package.json" with { type: "json" };
 import { acquire, dataRoot, readJson, writeJson, resolveCodexExecutable, desktopEnvironment, runtimeArgs, legacyRunning } from "../platform.mjs";
 import { hash, profileFor, freePort, serve, query } from "./local.mjs";
-import { focus, identity, inspect, listeners, officialProcess, quitIdle, startDesktop } from "./desktop.mjs";
+import { confirmRestart, focus, forceQuitOfficial, identity, inspect, listeners, officialProcess, quitIdle, startDesktop } from "./desktop.mjs";
 import { samePath } from "../windows.mjs";
 import { configure } from "./config.mjs";
 import { cleanRemovedPlatform } from "./cache.mjs";
@@ -80,26 +80,33 @@ export class Instances {
     }));
   }
 
-  open(id, activate = true) {
-    if (!this.opening.has(id)) this.opening.set(id, this.start(id, activate).finally(() => this.opening.delete(id)));
+  open(id, { fromLauncher = false } = {}) {
+    if (!this.opening.has(id)) this.opening.set(id, this.start(id, fromLauncher).finally(() => this.opening.delete(id)));
     return this.opening.get(id);
   }
 
-  async start(id, activate) {
+  async start(id, fromLauncher) {
     const profile = await profileFor(id);
     const current = await this.current(id);
     if (!await readJson(join(profile.dir, "usage-start.json"))) {
       await writeJson(join(profile.dir, "usage-start.json"), Date.now());
     }
     if (current) {
-      if (activate) await focus(profile, current);
-      return current;
+      if (!fromLauncher || id !== "official" || current.port !== null) {
+        await focus(profile, current);
+        return current;
+      }
+      const app = basename(current.executable, ".exe");
+      const message = app + " 未开启调试端口，Codex Hub 无法连接。是否强制重启 " + app + " 并开启本机调试端口？" +
+        "\n\n这会立即中断官方窗口中的任务，未保存的内容可能丢失。";
+      if (!await confirmRestart(message)) return current;
     }
-    const executable = await resolveCodexExecutable();
     const boot = randomUUID();
     if (id === "official") {
+      const executable = await resolveCodexExecutable(current?.executable);
       if (await legacyRunning()) throw new Error("请先正常退出旧注入器");
       const port = await freePort();
+      if (current) await forceQuitOfficial(current);
       const { entry } = await startDesktop(executable, profile, port, desktopEnvironment());
       await writeJson(profile.file, { ...entry, boot, version: pkg.version });
       return { ...entry, boot };

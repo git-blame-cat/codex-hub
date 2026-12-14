@@ -1,4 +1,5 @@
 import { knownDesktop, powershell, samePath, tcpOwners } from "../windows.mjs";
+export { showLaunchError } from "../windows.mjs";
 
 export const listeners = port => tcpOwners(port, true);
 
@@ -38,7 +39,8 @@ export async function officialProcess() {
   for (const item of await processes("Name='ChatGPT.exe' OR Name='Codex.exe'")) {
     if (/--user-data-dir(?:=|\s)/i.test(item.command) || !await knownDesktop(item.executable)) continue;
     const { pid, started, executable } = item;
-    found.push({ pid, started, executable, port: Number(argument(item.command, "remote-debugging-port")) || null });
+    const port = argument(item.command, "remote-debugging-port");
+    found.push({ pid, started, executable, port: port === undefined ? null : Number(port) });
   }
   if (found.length > 1) throw new Error("官方实例归属不明，未自动接管");
   return found[0];
@@ -65,6 +67,25 @@ export async function focus(profile, entry) {
     $shell = New-Object -ComObject WScript.Shell
     if (!$shell.AppActivate($p.Id)) { throw 'Unable to focus desktop' }
   `, { CODEX_HUB_PID: String(entry.pid), CODEX_HUB_STARTED: entry.started });
+}
+
+export async function confirmRestart(message) {
+  // 前台警告框，默认选“否”。只接受明确的“是”，等待用户期间不设命令超时。
+  const result = await powershell(`
+    $shell = New-Object -ComObject WScript.Shell
+    $shell.Popup($env:CODEX_HUB_NOTICE, 0, 'Codex Hub', 0x10134)
+  `, { CODEX_HUB_NOTICE: message }, 0);
+  return result === "6";
+}
+
+export async function forceQuit(entry) {
+  await powershell(`
+    $p = Get-Process -Id ([int]$env:CODEX_HUB_PID)
+    [void]$p.Handle
+    if ($p.Path -ne $env:CODEX_HUB_EXE -or [Math]::Abs($p.StartTime.ToUniversalTime().Ticks - [long]$env:CODEX_HUB_STARTED) -ge 10000) { throw 'Desktop changed' }
+    $p.Kill()
+    if (!$p.WaitForExit(10000)) { throw 'Desktop still running' }
+  `, { CODEX_HUB_PID: String(entry.pid), CODEX_HUB_STARTED: entry.started, CODEX_HUB_EXE: entry.executable });
 }
 
 export async function requestQuit(profile, entry) {

@@ -61,7 +61,7 @@ async function startPanel(explicit, release, expectedPages = [], previousWidget)
     };
     if (!panel.started || panel.paused) return { ok: false, reason: "busy" };
     if (request.op === "focus") {
-      await panel.instances.open("official");
+      void panel.openFromLauncher();
       return { ok: true };
     }
     if (request.op !== "replace" || (request.pid !== undefined && request.pid !== process.pid)) {

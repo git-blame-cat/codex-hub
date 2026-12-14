@@ -6,7 +6,18 @@ import * as mac from "./mac.mjs";
 import * as windows from "./windows.mjs";
 
 const desktop = process.platform === "win32" ? windows : mac;
-export const { identity, listeners, officialProcess, inspect, focus } = desktop;
+export const { identity, listeners, officialProcess, inspect, focus, confirmRestart, showLaunchError } = desktop;
+
+// 确认只对弹窗打开时的官方进程有效，不能把同意重启的操作转给新窗口。
+export async function forceQuitOfficial(entry) {
+  const current = await officialProcess();
+  if (!current || entry.id !== "official" || current.pid !== entry.pid || current.started !== entry.started ||
+      current.executable !== entry.executable || current.port !== null) {
+    throw new Error("官方窗口已变化，已取消重启");
+  }
+  await desktop.forceQuit(current);
+  if (await officialProcess()) throw new Error("已有官方窗口，未启动第二份");
+}
 
 export async function startDesktop(executable, profile, port, env) {
   if ((await listeners(port)).length) throw new Error("调试端口已占用，未启动第二个实例");

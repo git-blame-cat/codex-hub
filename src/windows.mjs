@@ -13,7 +13,7 @@ const copies = join(localData, "Codex Hub", "desktop");
 const previousCopies = join(localData, "Codex Quota Direct", "desktop");
 export const samePath = (a, b) => !!a && !!b && relative(resolve(a), resolve(b)) === "";
 
-export async function powershell(script, variables = {}) {
+export async function powershell(script, variables = {}, timeout = 15000) {
   const env = { ...process.env, ...variables };
   // 不把平台令牌交给辅助命令，用户路径通过环境变量传递。
   delete env.CODEX_HUB_LOCAL_ACCESS_TOKEN;
@@ -21,7 +21,7 @@ export async function powershell(script, variables = {}) {
   const { stdout } = await exec(join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), [
     "-NoProfile", "-NonInteractive", "-Command",
     "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);" + script,
-  ], { env, windowsHide: true, timeout: 15000, maxBuffer: 8 << 20 });
+  ], { env, windowsHide: true, timeout, maxBuffer: 8 << 20 });
   return stdout.trim();
 }
 
@@ -111,8 +111,9 @@ export async function desktopPaths() {
 }
 
 // Store 主程序有时不允许从包目录直接启动。沿用按版本原样复制整个 app 的方式，不改动官方文件。
-export async function resolveWindowsDesktop() {
-  const [source] = await desktopPaths();
+export async function resolveWindowsDesktop(preferred) {
+  if (preferred && !await knownDesktop(preferred)) throw new Error("原桌面路径已变化");
+  const source = preferred || (await desktopPaths())[0];
   if (!source) throw new Error("未找到附带 CLI 的 Windows ChatGPT 或 Codex 桌面");
   if (!source.toLowerCase().includes("\\windowsapps\\")) return source;
   const key = createHash("sha256").update(source).digest("hex");
