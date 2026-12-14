@@ -1,4 +1,4 @@
-const WIDGET_RUNTIME_VERSION = 240;
+const WIDGET_RUNTIME_VERSION = 241;
 // The usage view can add one synthetic summary for each retained subagent turn.
 const MAX_CONVERSATION_USAGE_CACHE = 8_192;
 

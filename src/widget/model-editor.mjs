@@ -262,7 +262,7 @@ extraPlatformForm?.addEventListener("submit", (event) => {
     });
 wrap.querySelector(".extra-platform-remove")?.addEventListener("click", () => {
       const platform = readExtraPlatformForm(extraPlatformForm);
-      if (!window.confirm(`确定删除 ${platform.name || "该平台"}、其全部模型和本地 API Key？停用会中断该平台在途请求。`)) return;
+      if (!window.confirm(`确定删除 ${platform.name || "该平台"}、其全部模型和本地 API Key？这会中断该平台正在进行的请求。\n平台退出后会清理桌面缓存和文档运行副本，保留本地聊天记录和文档。`)) return;
       state.removingPlatform = platform.id;
       enqueue({ type: "extra-platform-remove", platformId: platform.id, revision: platform.revision });
     });

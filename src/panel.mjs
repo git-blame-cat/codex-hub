@@ -8,6 +8,7 @@ import { Accounts } from "./accounts/schedule.mjs";
 import { ExtraModelManager } from "./extra-model-manager.mjs";
 import { Usage } from "./usage/client.mjs";
 import { Instances } from "./instances/manager.mjs";
+import { cleanRemovedPlatform, pendingPlatformCleanups } from "./instances/cache.mjs";
 import { Pages } from "./panel/pages.mjs";
 import { Updater } from "./updater/index.mjs";
 import { dataRoot, legacyRunning, readJson, writeJson } from "./platform.mjs";
@@ -63,6 +64,11 @@ export class Panel {
     this.actions = new DatabaseSync(join(dataRoot, "actions.sqlite"));
     this.actions.exec("CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, result TEXT, created INTEGER);");
     await this.models.initialize();
+    this.pendingCleanups = new Set();
+    if (!this.models.readOnly) {
+      try { this.pendingCleanups = await pendingPlatformCleanups(this.models.settings.platforms); }
+      catch { this.notice = "无法读取平台清理记录，请检查目录权限"; }
+    }
     const cache = await readJson(this.balanceFile).catch(() => null);
     const deep = this.models.settings.platforms.find(item => item.preset === "deepseek");
     if (deep?.apiKey && cache?.key === hash(deep.apiKey)) {
@@ -161,6 +167,17 @@ export class Panel {
     await Promise.allSettled(list.filter(item => item.entry?.attached).map(item =>
       this.pages.attach(item.entry, this.models.settings.platforms.find(p => p.id === item.id)?.preset)));
     await this.pages.health();
+    // 旧版兼容进程退出后由面板续办删除。没有待办时不检查任何实例目录。
+    if (this.started && !this.paused) {
+      for (const key of this.pendingCleanups) {
+        try {
+          if (!await cleanRemovedPlatform(key)) continue;
+        } catch {
+          this.notice = "已删除平台的缓存未清理完，剩余文件已保留，下次启动面板时再试";
+        }
+        this.pendingCleanups.delete(key);
+      }
+    }
     this.changed();
     this.updater.resumePending();
   }
@@ -233,7 +250,10 @@ export class Panel {
       case "extra-platform-save":
       case "extra-platform-remove":
         if (a.type === "extra-platform-save") await this.models.savePlatform(a.platform, { requestId: a.requestId });
-        else await this.models.removePlatform(a.platformId, a.revision);
+        else {
+          await this.models.removePlatform(a.platformId, a.revision);
+          this.pendingCleanups.add(hash(a.platformId.trim()));
+        }
         void this.balance();
         void this.discover();
         return;

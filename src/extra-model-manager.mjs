@@ -16,6 +16,7 @@ import {
   probeModelCompatibility,
 } from "./model-capability-probe.mjs";
 import { defaultAccountDataDir, legacyRunning, readLegacyFile, writeJson } from "./platform.mjs";
+import { queuePlatformCleanup } from "./instances/cache.mjs";
 
 const STORE_VERSION = 17;
 const SETTINGS_FILE = "extra-model-settings.json";
@@ -383,6 +384,10 @@ export class ExtraModelManager {
     if (!removed) throw new Error("要删除的平台已不存在，请刷新后重试");
     if (removed.preset === "deepseek") throw new Error("DeepSeek 预设不能删除，可以将其停用并清空 Key");
     if (removed.revision !== revision) throw new Error("平台已更新，请重新加载");
+    // 先记下删除意图，登记失败时不改变平台状态。清理方以已落盘的配置为准。
+    await queuePlatformCleanup(this.dataDir, removed).catch(() => {
+      throw new Error("无法登记缓存清理，平台未删除，请检查磁盘空间和目录权限");
+    });
     await this.onDisable?.(removed.id);
     await this.#replaceSettings(this.settings.platforms.filter((item) => item.id !== platformId));
     for (const [key, report] of this.modelDetections) if (report.platformId === platformId) this.modelDetections.delete(key);

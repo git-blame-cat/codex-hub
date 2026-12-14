@@ -6,10 +6,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { unlink } from "node:fs/promises";
 import pkg from "../../package.json" with { type: "json" };
 import { acquire, dataRoot, readJson, writeJson, resolveCodexExecutable, desktopEnvironment, runtimeArgs, legacyRunning } from "../platform.mjs";
-import { profileFor, freePort, serve, query } from "./local.mjs";
+import { hash, profileFor, freePort, serve, query } from "./local.mjs";
 import { focus, identity, inspect, listeners, officialProcess, quitIdle, startDesktop } from "./desktop.mjs";
 import { samePath } from "../windows.mjs";
 import { configure } from "./config.mjs";
+import { cleanRemovedPlatform } from "./cache.mjs";
 import { serveModels } from "../providers/server.mjs";
 
 const disabledPath = profile => join(profile.dir, "disabled.json");
@@ -222,4 +223,6 @@ export async function runProvider() {
     models?.close();
     release();
   }
+  // 面板可能已经退出，平台进程只接手已登记的删除操作。
+  if (disabled) await cleanRemovedPlatform(hash(profile.id)).catch(() => {});
 }
