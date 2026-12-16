@@ -391,6 +391,29 @@ function installQuotaWidget(
     return state.actions.find(isUpdateAction)?.type;
   }
 
+  function downloadSpeed(rate) {
+    if (!Number.isFinite(rate)) return "—";
+    if (rate < 1000) return rate + " B/s";
+    if (rate < 1000000) return Math.round(rate / 1000) + " KB/s";
+    return (rate / 1000000).toFixed(1) + " MB/s";
+  }
+
+  function renderUpdateProgress(progress) {
+    switch (progress?.phase) {
+      case "checking": return "正在核对发布信息…";
+      case "connecting": return "正在连接下载服务器…";
+      case "downloading": {
+        const percent = Math.floor(progress.received * 100 / progress.total);
+        return `<progress max="100" value="${percent}" aria-label="更新包下载进度"></progress>
+          下载 ${percent}% · ${downloadSpeed(progress.bytesPerSecond)}`;
+      }
+      case "verifying": return progress.downloaded ? "下载 100% · 正在校验更新包…" : "正在校验本地更新包…";
+      case "waiting": return "等待安装 · 保存编辑并完成当前操作后自动继续";
+      case "installing": return "正在安装新版面板…";
+      default: return "正在准备更新…";
+    }
+  }
+
   function renderVersionFooter() {
     if (!state.data.version) return "";
     const current = "v" + escapeHtml(String(state.data.version));
@@ -401,12 +424,16 @@ function installQuotaWidget(
     const available = update?.available && update.version;
     const install = available && !update.dev;
     const installing = update?.installing || pending === "app-update-install";
-    const label = installing ? "正在更新…" : checking ? "正在检查更新…" :
+    if (installing) {
+      return `<div class="panel-version">${balanceHtml}
+        <span class="app-update-progress" role="status" aria-live="${update?.progress?.phase === "downloading" ? "off" : "polite"}">${renderUpdateProgress(update?.progress)}</span></div>`;
+    }
+    const label = checking ? "正在检查更新…" :
       available ? `${current} → v${escapeHtml(update.version)}` : current;
     const action = install ? "点击更新到 v" + escapeHtml(update.version) : "检查更新";
     const actions = update ? `<button type="button" class="app-update-open${available ? "" : " panel-version-text"}"
         ${install ? `data-version="${escapeHtml(update.version)}"` : ""}
-        ${checking || installing ? 'disabled aria-busy="true"' : `title="${action}" aria-label="${label}，${action}"`}>${label}</button>
+        ${checking ? 'disabled aria-busy="true"' : `title="${action}" aria-label="${label}，${action}"`}>${label}</button>
       ${!checking && update.message ? `<span role="status">${escapeHtml(update.message)}</span>` : ""}`
       : `<span class="panel-version-text">${current}</span>`;
     return `<div class="panel-version" style="flex-wrap:wrap;gap:6px">${balanceHtml}${actions}</div>`;

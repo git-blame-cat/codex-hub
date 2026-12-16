@@ -89,7 +89,36 @@ export async function executable(version, expectedDigest) {
   return path;
 }
 
-export async function prepare({ manifest }, signal) {
+async function download(body, output, file, report) {
+  const hash = createHash("sha256");
+  let size = 0;
+  report({ phase: "downloading", received: 0, total: file.size });
+  // 按时间采样，避免每个数据块都推送面板，也让停传时的速度归零。
+  let lastTime = performance.now(), lastSize = 0, lastSpeed;
+  const timer = setInterval(() => {
+    const now = performance.now();
+    const bytesPerSecond = Math.round((size - lastSize) * 1000 / (now - lastTime));
+    lastTime = now;
+    lastSize = size;
+    if (bytesPerSecond === 0 && lastSpeed === 0) return;
+    lastSpeed = bytesPerSecond;
+    report({ phase: "downloading", received: size, total: file.size, bytesPerSecond });
+  }, 1000);
+  try {
+    for await (const chunk of body) {
+      size += chunk.length;
+      if (size > file.size) throw new Error("更新文件过大");
+      hash.update(chunk);
+      await output.writeFile(chunk);
+    }
+  } finally { clearInterval(timer); }
+  if (size !== file.size) throw new Error("包内容不匹配");
+  report({ phase: "verifying", downloaded: true });
+  await output.sync();
+  if ("sha256:" + hash.digest("hex") !== file.digest) throw new Error("包内容不匹配");
+}
+
+export async function prepare({ manifest }, signal, report) {
   const { version } = manifest;
   const file = checkManifest(manifest, version);
   // 以原仓库对应标签下的发布文件为准，不执行清单单方面指定的下载。
@@ -102,25 +131,20 @@ export async function prepare({ manifest }, signal) {
   const dir = await mkdtemp(join(versions, ".download-"));
   try {
     const target = join(versions, version);
-    if (await lstat(target).catch(() => null)) return await executable(version, file.digest);
+    if (await lstat(target).catch(() => null)) {
+      report({ phase: "verifying" });
+      return await executable(version, file.digest);
+    }
+    report({ phase: "connecting" });
     const response = await fetch(published.browser_download_url, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
     });
     if (!response.ok) throw new Error("下载失败");
     const path = join(dir, worker);
     const output = await open(path, "wx", 0o600);
-    const hash = createHash("sha256");
-    let size = 0;
     try {
-      for await (const chunk of response.body) {
-        size += chunk.length;
-        if (size > file.size) throw new Error("更新文件过大");
-        hash.update(chunk);
-        await output.writeFile(chunk);
-      }
-      await output.sync();
+      await download(response.body, output, file, report);
     } finally { await output.close(); }
-    if (size !== file.size || "sha256:" + hash.digest("hex") !== file.digest) throw new Error("包内容不匹配");
     if (!windows) {
       await chmod(path, 0o500);
       await run("/usr/bin/codesign", ["--verify", "--strict", path]);

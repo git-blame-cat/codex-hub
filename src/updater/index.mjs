@@ -61,7 +61,7 @@ export class Updater {
       return;
     }
     this.pending = this.release;
-    Object.assign(this.view, { installing: true, message: "" });
+    Object.assign(this.view, { installing: true, progress: { phase: "checking" }, message: "" });
     this.panel.changed();
     this.resumePending();
   }
@@ -85,11 +85,18 @@ export class Updater {
     try {
       unlock = acquire(join(dataRoot, "update.lock"));
       if (!unlock) throw new Error("正在交接面板");
-      const file = this.prepared ? null : await prepare(release, this.controller.signal);
+      const report = progress => {
+        if (this.closed) return;
+        this.view.progress = progress;
+        this.panel.changed();
+      };
+      const file = this.prepared ? null : await prepare(release, this.controller.signal, report);
       if (this.closed) return;
+      // 冻结后面板停止推送，先让原窗口显示安装提示。
+      report({ phase: "installing" });
       if (!await this.panel.freeze()) {
         this.prepared = true;
-        this.view.message = "保存编辑、完成当前操作后将自动继续";
+        this.view.progress = { phase: "waiting" };
         return;
       }
       // 待操作完成后复核已下载文件，不反复下载或请求发布接口。
@@ -98,7 +105,7 @@ export class Updater {
     } catch {
       this.pending = null;
       this.prepared = null;
-      Object.assign(this.view, { installing: false, message: "更新失败，已保留当前版本，点击版本号重试" });
+      Object.assign(this.view, { installing: false, progress: null, message: "更新失败，已保留当前版本，点击版本号重试" });
       if (!this.closed && this.panel.paused) await this.panel.resume();
     } finally {
       this.installing = false;

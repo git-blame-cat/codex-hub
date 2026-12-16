@@ -53,6 +53,9 @@ const WIDGET_STYLES = {
     :host([data-layout="rail"]) .quota-chip > .host-health-dot { right:auto;left:3px; }
     .app-update-open { appearance:none;border:0;padding:2px 0;margin-left:auto;background:transparent;color:#43a665;font:inherit;cursor:pointer;white-space:nowrap; }
     .app-update-open:hover { text-decoration:underline; }
+    .app-update-progress { flex: none; max-width: calc(100% - 10px); margin-left: auto; padding: 2px 0; color: #62c484; font-variant-numeric: tabular-nums; text-align: right; }
+    .is-light .app-update-progress { color: #237b42; }
+    .app-update-progress progress { width: 42px; height: 6px; vertical-align: middle; margin-right: 3px; accent-color: currentColor; }
     .panel-version:has(.app-update-error) { flex-wrap:wrap; }
     .app-update-error { flex-basis:100%;color:#dc4c3f;overflow-wrap:anywhere; }
     .quota-chip-item { display: inline-flex; align-items: baseline; }
