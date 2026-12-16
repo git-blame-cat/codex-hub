@@ -21,10 +21,25 @@ if [[ "$fingerprint" != "45:EF:C0:8A:4A:26:7B:02:A8:16:25:D7:6D:6D:9F:EA:CF:10:A
 fi
 
 # 仅在本次 GitHub 托管的 macOS 构建机中导入，打包失败也要移除临时钥匙串。
+# codesign 指定 --keychain 仍需在用户搜索列表中找到该钥匙串。保留构建机原有条目和顺序。
+search_list=("$keychain")
+existing="$(security list-keychains -d user | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+while IFS= read -r path; do
+  [[ -n "$path" ]] && search_list+=("$path")
+done <<< "$existing"
+
 security create-keychain -p "$password" "$keychain"
 printf 'MACOS_SIGNING_KEYCHAIN=%s\n' "$keychain" >> "${GITHUB_ENV:?}"
+security list-keychains -d user -s "${search_list[@]}"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
 security import "$work/signing.p12" -k "$keychain" -P "$MACOS_SIGNING_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
 sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$work/signing.pem"
+
+# 自签身份也能签名。先确认默认搜索列表能找到证书和私钥，再由打包脚本核验实际签名。
+identity="$(/usr/bin/openssl x509 -in "$work/signing.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
+if ! security find-identity -p codesigning | grep -Fi " $identity " >/dev/null; then
+  echo "::error::构建机的钥匙串搜索列表中没有可用的 Codex Hub 签名身份"
+  exit 1
+fi

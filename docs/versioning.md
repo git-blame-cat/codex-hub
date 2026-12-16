@@ -12,7 +12,7 @@
 
 ## 打包与渠道
 
-[打包工作流](../.github/workflows/build-packages.yml)从 [主入口](../src/main.mjs)构建 macOS arm64、x64 单文件程序和独立 DMG。图形入口为 [Swift 启动器](../src/macos-launcher.swift)。从 1.0.33 起，启动器和 Worker 共用 Codex Hub 专属自签证书，各自的签名标识固定。自签名未经 Apple Developer ID 签名或公证，系统仍可能提示用户确认。应用内更新只替换 Worker，旧启动器需覆盖安装一次才能更换签名。
+[打包工作流](../.github/workflows/build-packages.yml)从 [主入口](../src/main.mjs)构建 macOS arm64、x64 单文件程序和独立 DMG。图形入口为 [Swift 启动器](../src/macos-launcher.swift)。从 1.0.34 起，启动器和 Worker 共用 Codex Hub 专属自签证书，各自的签名标识固定。自签名未经 Apple Developer ID 签名或公证，系统仍可能提示用户确认。应用内更新只替换 Worker，旧启动器需覆盖安装一次才能更换签名。
 
 本地 macOS 打包需在钥匙串中持有与[签名脚本](../scripts/macos-signing.mjs)所列指纹匹配的证书和私钥。CI 从仓库的 Actions Secrets 读取 `MACOS_SIGNING_CERTIFICATE`（Base64 编码的加密 PKCS#12）和 `MACOS_SIGNING_CERTIFICATE_PASSWORD`，核对证书指纹后导入临时钥匙串。缺少证书或身份不匹配时停止打包。开发版直接运行源码，无需签名证书。
 
