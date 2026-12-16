@@ -1,5 +1,39 @@
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { applications, run } from "../platform.mjs";
+
+export async function launch(executable, args, env, cwd) {
+  // 交由 Launch Services 独立启动应用。通过环境传递平台令牌，不写入命令行。
+  // 同步取得本次启动的 NSRunningApplication，避免多平台同时打开时按应用名猜测 PID。
+  const bundle = resolve(executable, "../../..");
+  const { stdout } = await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", `
+    ObjC.import("AppKit");
+    function run(argv) {
+      const url = $.NSURL.fileURLWithPath(argv[0]);
+      const config = $.NSMutableDictionary.alloc.init;
+      config.setObjectForKey($(argv.slice(1)), $.NSWorkspaceLaunchConfigurationArguments);
+      config.setObjectForKey($.NSProcessInfo.processInfo.environment, $.NSWorkspaceLaunchConfigurationEnvironment);
+      const app = $.NSWorkspace.sharedWorkspace.launchApplicationAtURLOptionsConfigurationError(
+        url, $.NSWorkspaceLaunchNewInstance, config, Ref()
+      );
+      if (!app || app.isNil()) throw Error("系统未能启动桌面");
+      return String(app.processIdentifier);
+    }
+  `, bundle, ...args], { env, cwd });
+  const pid = Number(stdout.trim());
+  return {
+    pid,
+    async waitForExit(started) {
+      // 第三方窗口不再是兼容进程的子进程。只有原实例退出后才释放平台锁和模型连接。
+      for (;;) {
+        await delay(1500);
+        // 暂时无法读取进程信息时保留连接，避免误把系统查询失败当作窗口关闭。
+        const current = await identity(pid).catch(() => undefined);
+        if (current === null || (current && current.started !== started)) return;
+      }
+    },
+  };
+}
 
 export async function identity(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;

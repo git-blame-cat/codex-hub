@@ -3,6 +3,7 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import process from "node:process";
 import { runtimeName } from "../src/updater/artifacts.mjs";
+import { appIdentifier, signMac, verifyMac, workerIdentifier } from "./macos-signing.mjs";
 import { createMacDmg } from "./package-macos-dmg.mjs";
 
 const options = parseOptions(process.argv.slice(2));
@@ -49,9 +50,10 @@ await cp(resolve(options.nodeLicense), resolve(resources, "NODE_LICENSE.txt"));
 await writeFile(resolve(contents, "Info.plist"), infoPlist(packageJson.version));
 
 execFileSync("/bin/chmod", ["755", executable, worker]);
-execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", appPath], {
-  stdio: "inherit",
-});
+// 先核对内层签名，再封装应用。独立更新包复用应用内完全相同的 Worker。
+verifyMac(worker, workerIdentifier);
+signMac(appPath, appIdentifier);
+verifyMac(appPath, appIdentifier);
 await createMacDmg({ appPath, dmgPath });
 await cp(worker, resolve(releaseDir, runtimeName("darwin", options.architecture, packageJson.version)));
 
@@ -92,7 +94,7 @@ function infoPlist(version) {
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>CFBundleExecutable</key><string>Codex Hub</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleIdentifier</key><string>com.git-blame-cat.codex-hub</string>
+  <key>CFBundleIdentifier</key><string>${appIdentifier}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Codex Hub</string>
   <key>CFBundleDisplayName</key><string>Codex Hub</string>

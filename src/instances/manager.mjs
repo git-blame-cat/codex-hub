@@ -191,7 +191,7 @@ export async function runProvider() {
   if (!profile.desktop) throw new Error("官方实例不使用兼容进程");
   const release = acquire(profile.lock);
   if (!release) return;
-  let models, server, child, disabled = false;
+  let models, server, disabled = false;
   const check = async () => {
     const current = await readJson(join(dataRoot, "extra-model-settings.json"));
     const saved = current?.platforms?.find(item => item.id === platform.id);
@@ -213,7 +213,6 @@ export async function runProvider() {
       return { ok: true, requestId: request.requestId, boot, disabled, busy: models.busy };
     });
     const started = await startDesktop(executable, profile, await freePort(), env);
-    child = started.child;
     const entry = { ...started.entry, boot, revision: platform.revision, worker: process.pid,
       workerStarted: (await identity(process.pid)).started, workerPath: process.execPath,
       apiPort: models.port, version: pkg.version };
@@ -223,7 +222,7 @@ export async function runProvider() {
       models.enable();
     } catch { disabled = true; models.disable(); }
     await writeJson(profile.file, { ...entry, status: "ready" });
-    if (child.exitCode == null && !child.signalCode) await once(child, "exit");
+    await started.waitForExit();
     if ((await readJson(profile.file))?.boot === boot) await unlink(profile.file);
   } finally {
     server?.close();

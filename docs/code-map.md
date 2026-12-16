@@ -10,7 +10,7 @@
 | [开发版启动与重载](../scripts/dev-supervisor.mjs) | 保持启动终端和源码监听，合并连续保存，按内容区分页面与后端变化。仅通过父子进程通道协调自己启动的面板 |
 | [平台与目录](../src/platform.mjs) · [本地接口](../src/instances/local.mjs) | 新数据根目录、macOS 套接字、Windows 私有目录内登记的随机命名管道与令牌、进程锁、旧链路识别、独立资料目录 |
 | [桌面生命周期](../src/instances/desktop.mjs) | 共用启动和退出前的空闲检查。按 PID 聚焦或处理用户明确要求的重新打开 |
-| [macOS 进程](../src/instances/mac.mjs) | 仅接受桌面自身及同用户直属子进程继承的同一回环监听套接字 |
+| [macOS 进程](../src/instances/mac.mjs) | 由 Launch Services 独立启动桌面，按返回的 PID 和启动时间跟踪平台窗口。仅接受桌面自身及同用户直属子进程继承的同一回环监听套接字 |
 | [Windows 运行环境](../src/windows.mjs) · [Windows 进程](../src/instances/windows.mjs) | 发现安装目录，按 Store 版本准备原样副本，核对用户 SID、进程创建时刻、程序路径、资料目录及回环监听 PID |
 | [实例管理](../src/instances/manager.mjs) | 按平台合并启动，登记启动 ID，确认停用。主进程不等待模型流，也不负责重放失败请求 |
 | [有效配置](../src/instances/config.mjs) | 只对第三方专用目录生成供应商配置。用随附 CLI 短时读取有效配置及策略。官方资料目录不被写入第三方配置 |

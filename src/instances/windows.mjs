@@ -1,7 +1,21 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { knownDesktop, powershell, samePath, tcpOwners } from "../windows.mjs";
 export { showLaunchError } from "../windows.mjs";
 
 export const listeners = port => tcpOwners(port, true);
+
+export async function launch(executable, args, env, cwd) {
+  const child = spawn(executable, args, { env, cwd, detached: true, stdio: "ignore" });
+  await once(child, "spawn");
+  child.unref();
+  return {
+    pid: child.pid,
+    async waitForExit() {
+      if (child.exitCode == null && !child.signalCode) await once(child, "exit");
+    },
+  };
+}
 
 // PID 会复用。每次操作都核对进程创建时刻、所属用户和可执行文件路径。
 async function processes(filter) {

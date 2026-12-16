@@ -12,7 +12,9 @@
 
 ## 打包与渠道
 
-[打包工作流](../.github/workflows/build-packages.yml)从 [主入口](../src/main.mjs)构建 macOS arm64、x64 单文件程序和独立 DMG。图形入口为 [Swift 启动器](../src/macos-launcher.swift)。首次安装包使用本地临时签名，未经 Apple 开发者签名或公证，系统仍可能要求用户处理。
+[打包工作流](../.github/workflows/build-packages.yml)从 [主入口](../src/main.mjs)构建 macOS arm64、x64 单文件程序和独立 DMG。图形入口为 [Swift 启动器](../src/macos-launcher.swift)。从 1.0.33 起，启动器和 Worker 共用 Codex Hub 专属自签证书，各自的签名标识固定。自签名未经 Apple Developer ID 签名或公证，系统仍可能提示用户确认。应用内更新只替换 Worker，旧启动器需覆盖安装一次才能更换签名。
+
+本地 macOS 打包需在钥匙串中持有与[签名脚本](../scripts/macos-signing.mjs)所列指纹匹配的证书和私钥。CI 从仓库的 Actions Secrets 读取 `MACOS_SIGNING_CERTIFICATE`（Base64 编码的加密 PKCS#12）和 `MACOS_SIGNING_CERTIFICATE_PASSWORD`，核对证书指纹后导入临时钥匙串。缺少证书或身份不匹配时停止打包。开发版直接运行源码，无需签名证书。
 
 Windows 构建在同一 Windows x64 环境中使用相同版本的 Node 生成无快照和无代码缓存的 SEA 载荷，分别封装 x64 和 ARM64 主程序。参见 [Node.js 跨架构打包说明](https://nodejs.org/api/single-executable-applications.html)。[打包脚本](../scripts/package-windows.mjs)按 PE 架构生成运行文件和 [NSIS 当前用户安装包](../installer/windows-installer.nsi)。首次分发选择 `Codex-Hub-<版本>-windows-<架构>-Setup.exe`。安装包不携带 WSL 组件，不关闭桌面。当前没有 Windows Authenticode 发布者签名，首次启动可能收到系统提示。
 
@@ -20,7 +22,7 @@ Windows 构建在同一 Windows x64 环境中使用相同版本的 Node 生成�
 
 [清单脚本](../scripts/create-update-manifest.mjs)沿用 `schemaVersion: 1`、`version` 和 `releases`，在 `hub` 中声明产品 `codex-hub`、仓库和兼容版本。开发版和正式版都从本仓库的 `releases/latest/download/update.json` 读取更新信息。仅有旧产品的历史版本时视为没有可用更新。开发版只查询版本，不安装。
 
-信任来源为本仓库的 GitHub Releases。无需独立仓库、跨仓库令牌或项目签名密钥。SHA-256 用于核对发布文件完整性，不提供独立的发布者签名。
+应用内更新以本仓库的 GitHub Releases 为信任来源，SHA-256 用于核对发布文件完整性。更新清单没有独立的发布者签名。
 
 ## 更新、交接和回退
 

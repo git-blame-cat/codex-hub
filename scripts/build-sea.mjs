@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import process from "node:process";
 
 import { build } from "esbuild";
+import { signMac, workerIdentifier } from "./macos-signing.mjs";
 import { stripWindowsAuthenticode } from "./windows-sea-support.mjs";
 
 const options = parseOptions(process.argv.slice(2));
@@ -56,9 +57,7 @@ execFileSync(builder, ["--build-sea", configPath], {
 
 if (process.platform === "darwin") {
   await chmod(output, 0o755);
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", output], {
-    stdio: "inherit",
-  });
+  signMac(output, workerIdentifier);
 } else if (process.platform === "win32") {
   await patchWindowsGuiSubsystem(output);
 }

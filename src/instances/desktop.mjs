@@ -1,5 +1,3 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { homedir } from "node:os";
 import { inspectCodexShutdownReadiness } from "../lifecycle-shutdown-gate.mjs";
 import * as mac from "./mac.mjs";
@@ -23,14 +21,14 @@ export async function startDesktop(executable, profile, port, env) {
   if ((await listeners(port)).length) throw new Error("调试端口已占用，未启动第二个实例");
   const args = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=" + port];
   if (profile.desktop) args.push("--user-data-dir=" + profile.desktop);
-  const child = spawn(executable, args, { env, cwd: profile.desktop ? profile.home : homedir(), detached: true, stdio: "ignore" });
-  await once(child, "spawn");
-  child.unref();
-  const item = await identity(child.pid);
-  if (!item) throw new Error("未确认新桌面归属");
-  const entry = { id: profile.id, executable, port, pid: child.pid, started: item.started };
+  const launched = await desktop.launch(executable, args, env, profile.desktop ? profile.home : homedir());
+  const item = await identity(launched.pid);
+  if (!item || (process.platform === "darwin" && !(item.command + " ").includes("--remote-debugging-port=" + port + " "))) {
+    throw new Error("未确认新桌面归属");
+  }
+  const entry = { id: profile.id, executable, port, pid: item.pid, started: item.started };
   if (!await inspect(profile, entry)) throw new Error("桌面目录与预期不一致");
-  return { entry, child };
+  return { entry, waitForExit: () => launched.waitForExit(item.started) };
 }
 
 export async function quitIdle(profile, entry, threadId) {

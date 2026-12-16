@@ -84,6 +84,13 @@ jobs:
           grep " ${archive}$" SHASUMS256.txt | shasum -a 256 -c -
           tar -xzf "${archive}"
 
+      - name: Import macOS signing identity
+        shell: bash
+        env:
+          MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE }}
+          MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: bash scripts/setup-macos-signing.sh
+
       - name: Build native Hub runtime
         shell: bash
         run: |
@@ -101,6 +108,11 @@ jobs:
             --input-executable "build/native/Codex Hub-${{ matrix.architecture }}" \
             --node-license "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}/LICENSE" \
             --output-dir "release/macos-${{ matrix.architecture }}"
+
+      - name: Remove temporary signing keychain
+        if: always() && env.MACOS_SIGNING_KEYCHAIN != ''
+        shell: bash
+        run: security delete-keychain "$MACOS_SIGNING_KEYCHAIN"
 
       - name: Upload macOS package
         uses: actions/upload-artifact@v4
