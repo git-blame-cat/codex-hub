@@ -40,13 +40,26 @@ function observe(previous, sample, ownerSince) {
   return cycle;
 }
 
+// 同一账号共用各窗口的耗尽时段。即使某条历史被隐藏，也不能把这段用量算回套餐。
+function exhaustedPeriods(cycles) {
+  const next = new Map(), periods = [];
+  for (const { minutes, start, reset, remaining, intervals, initial, baseline } of cycles) {
+    const end = Math.min(reset, next.get(minutes) ?? Infinity);
+    next.set(minutes, start);
+    if (remaining !== 0) continue;
+    const from = initial === 0 ? start : intervals.at(-1)?.[1] ?? baseline;
+    periods.push({ from, end });
+  }
+  return periods;
+}
+
 function measure(cycle, read) {
   const { id, minutes, plan, start, at, initial, remaining, reset } = cycle;
   const row = { id, minutes, plan, start, at, initial, remaining, reset,
     amount: 0, tokens: 0, covered: 0, cached: 0, drop: 0, calls: 0, unpriced: 0 };
   for (const [from, to, drop] of cycle.intervals) {
-    const usage = read.get(from, to);
-    if (!usage.calls) continue;
+    const usage = read(from, to);
+    if (!usage) continue;
     for (const key of ["amount", "tokens", "covered", "cached", "calls", "unpriced"]) row[key] += usage[key];
     row.drop += drop;
   }
@@ -57,7 +70,7 @@ function measure(cycle, read) {
     row.actual = row.drop === 100 && !cycle.interrupted;
   }
   // 已确认归属、尚未引起百分比变化的用量只展示，不纳入满额推算的分子。
-  if (cycle.baseline < at) row.pendingUsage = read.get(cycle.baseline, at);
+  if (cycle.baseline < at) row.pendingUsage = read(cycle.baseline, at);
   return row;
 }
 
@@ -78,16 +91,18 @@ export class QuotaHistory {
 
   constructor(ledger) {
     this.ledger = ledger;
+    // 点数和套餐混用时无法拆分官方降幅，整段不参与推算。
     this.read = ledger.db.prepare("SELECT count(*) calls, count(*)-count(amount) unpriced, total(amount) amount," +
-      " total(tokens) tokens, total(covered) covered, total(cached) cached FROM responses WHERE at>? AND at<=?");
+      " total(tokens) tokens, total(covered) covered, total(cached) cached FROM responses WHERE at>:start AND at<=:end" +
+      " HAVING count(*)>0 AND NOT EXISTS (SELECT 1 FROM credit_spend WHERE at>:start AND at<=:end)");
     this.db = new DatabaseSync(join(ledger.profile.usage, "quota-history-1.sqlite"));
     this.db.exec("CREATE TABLE IF NOT EXISTS cycles(account TEXT, minutes INTEGER, start INTEGER, value TEXT," +
       " PRIMARY KEY(account, minutes, start))");
     // 删除仅影响历史展示和满额参考，保留原始观测与响应账目。
     this.db.exec("CREATE TABLE IF NOT EXISTS dismissed_v1(account TEXT, minutes INTEGER, start INTEGER," +
       " PRIMARY KEY(account, minutes, start))");
-    this.select = this.db.prepare("SELECT value FROM cycles LEFT JOIN dismissed_v1 d USING(account,minutes,start)" +
-      " WHERE cycles.account=? AND d.start IS NULL ORDER BY cycles.start DESC");
+    this.select = this.db.prepare("SELECT value, d.start IS NOT NULL AS dismissed FROM cycles LEFT JOIN dismissed_v1 d USING(account,minutes,start)" +
+      " WHERE cycles.account=? ORDER BY cycles.start DESC");
     this.latest = this.db.prepare("SELECT value FROM cycles WHERE account=? AND minutes=? ORDER BY start DESC LIMIT 1");
     this.save = this.db.prepare("INSERT OR REPLACE INTO cycles VALUES (?,?,?,?)");
     this.prune = this.db.prepare("DELETE FROM cycles WHERE account=? AND minutes=? AND start < " +
@@ -138,13 +153,19 @@ export class QuotaHistory {
     const rows = [], capacities = [], cache = new Map();
     const now = Date.now();
     for (const { id, plan, windows } of this.accounts) {
-      const history = this.select.all(id).map(item => {
-        // 已封存的观测区间只在补入早期响应或重建原文件后重算。
-        const cached = this.cache.get(item.value);
-        const row = cached && cached.at < this.ledger.changedFrom ? cached : measure(JSON.parse(item.value), this.read);
-        cache.set(item.value, row);
-        return { ...row };
-      });
+      const cycles = this.select.all(id).map(item => ({ ...JSON.parse(item.value), dismissed: item.dismissed }));
+      const exhausted = exhaustedPeriods(cycles);
+      // 历史和当前待结算用量共用同一套套餐判定。
+      const planUsage = (from, to) => {
+        if (exhausted.some(period => from < period.end && to > period.from)) return null;
+        const key = from + ":" + to;
+        // 只缓存与账号无关的响应账目。迟到的响应和扣点记录都会触发重算。
+        const usage = to < this.ledger.changedFrom && this.cache.has(key)
+          ? this.cache.get(key) : this.read.get({ start: from, end: to });
+        cache.set(key, usage);
+        return usage;
+      };
+      const history = cycles.filter(cycle => !cycle.dismissed).map(cycle => measure(cycle, planUsage));
       for (const window of windows) {
         const minutes = window.windowDurationMins;
         const key = planKey(plan);

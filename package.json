@@ -1,6 +1,6 @@
 {
   "name": "codex-hub",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "private": true,
   "type": "module",
   "description": "Account, model and usage management for Codex on macOS and Windows",

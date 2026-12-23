@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { existsSync, renameSync } from "node:fs";
 import { open, readdir, lstat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { setImmediate as yieldIO } from "node:timers/promises";
@@ -34,13 +35,25 @@ export class Ledger {
     this.pricing = pricing;
     this.preset = preset;
     this.root = join(profile.home, "sessions");
-    this.db = new DatabaseSync(join(profile.usage, "ledger-" + CACHE_VERSION + ".sqlite"));
+    const file = join(profile.usage, "ledger-" + CACHE_VERSION + ".sqlite");
+    // 37 版的响应价格不变。保留已移走日志的账目，可读日志沿用原有重建流程补齐点数记录。
+    const previous = join(profile.usage, "ledger-37.sqlite");
+    if (CACHE_VERSION === 38 && !existsSync(file) && existsSync(previous)) {
+      const temporary = file + "." + process.pid;
+      const source = new DatabaseSync(previous, { readOnly: true });
+      try { source.prepare("VACUUM INTO ?").run(temporary); }
+      finally { source.close(); }
+      renameSync(temporary, file);
+    }
+    this.db = new DatabaseSync(file);
     this.db.exec("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, state TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, path TEXT, value TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS responses(id TEXT PRIMARY KEY, turn_id TEXT, path TEXT," +
       " at INTEGER, model TEXT, input INTEGER, cached INTEGER, output INTEGER, tokens INTEGER," +
       " covered INTEGER, amount REAL, minimum REAL);" +
-      "CREATE INDEX IF NOT EXISTS response_time ON responses(at);");
+      "CREATE INDEX IF NOT EXISTS response_time ON responses(at);" +
+      "CREATE TABLE IF NOT EXISTS credit_spend(path TEXT, at INTEGER, PRIMARY KEY(at,path))");
+    this.creditSpend = this.db.prepare("INSERT OR IGNORE INTO credit_spend VALUES (?,?)");
     this.toolStarts = new ToolStarts(profile, this.db);
     this.turns = new Map(this.db.prepare("SELECT id,value FROM turns").all().map(row => [row.id, JSON.parse(row.value)]));
     this.metadata = new Map();
@@ -110,13 +123,14 @@ export class Ledger {
     for (const id of this.pending.get(path) ?? []) {
       if (await readJson(join(this.profile.usage, id + ".json"))) { reconcile = true; break; }
     }
-    const replaced = state && (reconcile || state.ino !== info.ino || state.offset > info.size ||
+    const replaced = state && (reconcile || (this.profile.id === "official" && state.creditBalance === undefined) ||
+      state.ino !== info.ino || state.offset > info.size ||
       (state.offset === info.size && state.mtime !== info.mtimeMs));
     if (!state || replaced) {
       const meta = await readRolloutSessionMetadata(path);
       if (!meta || !Number.isFinite(meta.started)) return false;
       meta.showCumulative = meta.started >= this.since;
-      state = { path, meta, threadId: meta.threadId, ino: info.ino, offset: 0 };
+      state = { path, meta, threadId: meta.threadId, ino: info.ino, offset: 0, creditBalance: null };
     }
     if (!replaced && state.offset === info.size) return false;
     const file = await open(path, "r");
@@ -172,6 +186,7 @@ export class Ledger {
         for (const row of db.prepare("SELECT id FROM turns WHERE path=?").all(state.path)) removed.add(row.id);
         db.prepare("DELETE FROM turns WHERE path=?").run(state.path);
         db.prepare("DELETE FROM responses WHERE path=?").run(state.path);
+        db.prepare("DELETE FROM credit_spend WHERE path=?").run(state.path);
       }
       const claim = db.prepare("INSERT OR IGNORE INTO responses(id,turn_id,path) VALUES (?,?,?)");
       const detail = db.prepare("UPDATE responses SET at=?,model=?,input=?,cached=?,output=?,tokens=?,covered=?,amount=?,minimum=? WHERE id=?");
@@ -182,6 +197,17 @@ export class Ledger {
         if (!Number.isFinite(timestamp)) { state.incomplete = true; continue; }
         // 分叉可能携带父会话的流水，不让副本抢占原响应。
         if (timestamp < state.meta.started || (p.thread_id && p.thread_id !== state.threadId)) continue;
+        // 点数余额按原始精度比较，只记扣点时刻，不将余额换算成模型价格。
+        if (this.profile.id === "official" && record.type === "event_msg" && p.type === "token_count") {
+          const limits = p.rate_limits;
+          const balance = Number(limits?.credits?.balance ?? NaN);
+          const exhausted = limits?.primary?.used_percent >= 100 || limits?.secondary?.used_percent >= 100;
+          if (exhausted && state.creditBalance > balance) {
+            this.creditSpend.run(state.path, timestamp);
+            changedFrom = Math.min(changedFrom, timestamp);
+          }
+          state.creditBalance = Number.isFinite(balance) ? balance : null;
+        }
         const id = p.turn_id || p.internal_chat_message_metadata_passthrough?.turn_id || state.currentTurnId;
         if (!id || typeof id !== "string") continue;
         const previous = !removed.has(id) && this.turns.get(id);

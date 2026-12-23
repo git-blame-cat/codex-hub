@@ -405,7 +405,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
           <span class="aq-us-badge is-tracking">待统计</span>
         </div>
         ${usedRow ? `<div class="aq-qcap-pop-rows" style="margin-bottom:5px">${usedRow}</div>` : ''}
-        <div class="aq-qcap-pop-note">周期内消耗 ${winLabel === '5h' || winLabel === '周' ? '5h ≥10% / 周 ≥5%' : escapeHtml(winLabel) + ' ≥10%'} 自动推算满额，100%→0% 记为实测。</div>
+        <div class="aq-qcap-pop-note">计入的套餐消耗达到 ${winLabel === '周' ? '5%' : '10%'} 后推算满额，不计入混用点数的区间。</div>
         <div class="aq-qcap-pop-foot">点击查看账户历史额度</div>
       `;
     }
@@ -908,7 +908,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
           <div class="aq-us-pills">${winPills}</div>
           <div class="aq-us-pills">${modePills}</div>
         </div>
-        <span class="aq-us-sec-sub"><span class="aq-qcap-dot"></span>实测（100%→0%） · 推算（按成本占比折算，金额为主标尺）</span>
+        <span class="aq-us-sec-sub"><span class="aq-qcap-dot"></span>满额按计入用量和对应降幅推算，排除混用点数的区间</span>
       </div>
     `;
 
@@ -1057,7 +1057,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
                       if (s.currentUsed && s.currentUsed.tokens > 0) {
                         subBits.push(`已用 ${moneyOf(s.currentUsed.cny, s.currentUsed.usd)}`);
                       } else {
-                        subBits.push('本周期未用');
+                        subBits.push('本周期暂无计入用量');
                       }
                       if (Number(s.cacheHitRate) > 0) {
                         subBits.push(`缓存 ${(s.cacheHitRate * 100).toFixed(0)}%`);
@@ -1131,7 +1131,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
                   ${renderSortTh('pool', '池 / 窗口')}
                   ${renderSortTh('mode', '类型')}
                   ${renderSortTh('delta', '消耗区间')}
-                  ${renderSortTh('used', '已用', true)}
+                  ${renderSortTh('used', '计入用量', true)}
                   ${renderSortTh('fullUsd', '满额金额', true)}
                   ${renderSortTh('fullTokens', '参考 Token', true)}
                   ${renderSortTh('cache', '缓存', true)}
@@ -1164,7 +1164,10 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
                             ? '未重置'
                             : '未重置·推算'
                         : '推算';
-                    const spanStr = `${Math.round((Number(r.startFrac) || 0) * 100)}% → ${Math.round((Number(r.endFrac) || 0) * 100)}%`;
+                    // 首尾读数可能包含断档和点数混用，单独标明公式实际采用的降幅。
+                    const spanStr = `${Math.round(r.startFrac * 100)}% → ${Math.round(r.endFrac * 100)}%`;
+                    const counted = Math.round(r.deltaFrac * 100);
+                    const coverage = counted === Math.round((r.startFrac - r.endFrac) * 100) ? '' : `<br><small>计入 ${counted}%</small>`;
                     const usedStr = `${moneyOf(r.usedCny, r.usedUsd)} · ${formatCompactTokensShort(r.usedTokens)}`;
                     const fullMoneyStr = r.fullUsd > 0 ? moneyOf(r.fullCny, r.fullUsd) : '—';
                     const fullTokStr = r.fullTokens > 0 ? formatCompactTokensShort(r.fullTokens) : '—';
@@ -1182,7 +1185,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
                         <td class="aq-us-tbl-email" title="${escapeHtml(r.email)}">${escapeHtml(r.email.length > 22 ? `${r.email.slice(0, 21)}…` : r.email)}${r.planName ? ` <span class="aq-qp-badge">${escapeHtml(r.planName)}</span>` : ''}</td>
                         <td>${escapeHtml(r.poolKey)} · ${winName(r.window)}</td>
                         <td><span class="aq-us-badge ${badgeCls}">${badgeText}</span></td>
-                        <td>${escapeHtml(spanStr)}</td>
+                        <td>${escapeHtml(spanStr)}${coverage}</td>
                         <td class="is-num">${escapeHtml(usedStr)}</td>
                         <td class="is-num" style="font-weight:600">${escapeHtml(fullMoneyStr)}</td>
                         <td class="is-num" style="opacity:0.75">${escapeHtml(fullTokStr)}</td>
@@ -1200,7 +1203,7 @@ export function createStatistics({ state: widget, enqueue, escapeHtml, formatPla
           ? `<div class="aq-us-empty">当前筛选条件下暂无${us.historyOnlyActual ? ' 100%→0% 实测' : ''}周期记录，可调整筛选条件查看。</div>`
           : `<div class="aq-us-empty">
             暂无账户额度周期记录。<br/>
-            Codex Hub 会自动追踪当前登录账号的实时消耗：周期内消耗达到 <strong>5h 10% / 周 5%</strong> 即生成<strong>推算</strong>满额，从 <strong>100% 连续用至 0%</strong> 自动记录为官方<strong>实测</strong>并归档至此处。
+            计入的套餐消耗达到 <strong>5h 10% / 周 5%</strong> 后推算满额。完整记录 <strong>100% 至 0%</strong> 的套餐用量才标为实测，混用点数的区间不计入。
           </div>`;
 
     return `
