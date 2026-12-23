@@ -11,8 +11,8 @@ import { Instances } from "./instances/manager.mjs";
 import { cleanRemovedPlatform, pendingPlatformCleanups } from "./instances/cache.mjs";
 import { Pages } from "./panel/pages.mjs";
 import { Updater } from "./updater/index.mjs";
-import { dataRoot, legacyRunning, readJson, writeJson } from "./platform.mjs";
-import { showLaunchError } from "./instances/desktop.mjs";
+import { dataRoot, readJson, writeJson } from "./platform.mjs";
+import { legacyRunning, showLaunchError } from "./instances/desktop.mjs";
 import { hash } from "./instances/local.mjs";
 
 export class Panel {

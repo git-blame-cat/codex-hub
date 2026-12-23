@@ -1,6 +1,6 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { applications, run } from "../platform.mjs";
+import { applications, isLegacyProject, run } from "../platform.mjs";
 
 export async function launch(executable, args, env, cwd) {
   // 交由 Launch Services 独立启动应用。通过环境传递平台令牌，不写入命令行。
@@ -35,18 +35,46 @@ export async function launch(executable, args, env, cwd) {
   };
 }
 
-export async function identity(pid) {
+export async function identity(pid, executableOnly = false) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   try {
-    const { stdout } = await run("/bin/ps", ["-ww", "-p", String(pid), "-o", "uid=,lstart=,command="],
+    const { stdout } = await run("/bin/ps", ["-ww", "-p", String(pid), "-o", executableOnly ? "uid=,lstart=,comm=" : "uid=,lstart=,command="],
       { env: { ...process.env, LC_ALL: "C" } });
     const m = stdout.trim().match(/^(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+)$/);
     if (!m || +m[1] !== process.getuid()) throw new Error("进程归属不明");
-    return { pid, started: m[2], command: m[3] };
+    return executableOnly ? { pid, started: m[2], executable: m[3] } : { pid, started: m[2], command: m[3] };
   } catch (error) {
     if (error.code === 1 && !error.stderr) return null;
     throw error;
   }
+}
+
+export async function legacyProcesses() {
+  const { stdout } = await run("/bin/ps", ["-U", String(process.getuid()), "-ww", "-o", "pid=,command="],
+    { maxBuffer: 8 << 20 });
+  const found = [];
+  for (const line of stdout.split("\n")) {
+    const match = line.trim().match(/^(\d+)\s+(.+)$/);
+    if (!match || !/Codex Quota (?:Injector|Token Usage)|\/src\/launcher\.mjs/.test(match[2])) continue;
+    // 旧版会改写进程标题，必须核对实际程序。Shim 会原地切换为官方 CLI，不能终止它。
+    const item = await identity(+match[1], true);
+    if (!item) continue;
+    if (item.executable.endsWith("/Codex Quota Injector.app/Contents/Resources/Codex Quota Injector Worker")) {
+      found.push(item);
+      continue;
+    }
+    if (!item.executable.endsWith("/node")) continue;
+    const script = match[2].match(/^(?:node|\/\S+\/node)\s+(\/.+?\/src\/launcher\.mjs)(?:\s|$)/);
+    let root;
+    if (script) root = dirname(dirname(script[1]));
+    else if (/^Codex Quota (?:Injector|Token Usage)(?: \(node\))?$/.test(match[2])) {
+      // 开发版主进程的标题会覆盖脚本路径，按启动目录核对旧工程。
+      const cwd = await run("/usr/sbin/lsof", ["-a", "-p", match[1], "-d", "cwd", "-Fn"]).catch(() => null);
+      root = cwd?.stdout.match(/^n(\/.+)$/m)?.[1];
+    }
+    if (root && await isLegacyProject(root)) found.push(item);
+  }
+  return found;
 }
 
 async function listenerFiles(port) {
@@ -152,6 +180,9 @@ export async function showLaunchError(message) {
 }
 
 export async function forceQuit(entry) {
+  // 发送信号前再次核对用户、启动时间和实际程序，避免终止已复用 PID 的进程。
+  const current = await identity(entry.pid, true);
+  if (!current || current.started !== entry.started || current.executable !== entry.executable) return;
   process.kill(entry.pid, "SIGKILL");
   await waitForExit(entry, "官方窗口未退出，已停止重启");
 }

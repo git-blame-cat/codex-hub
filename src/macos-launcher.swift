@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func launchWorker() {
-    guard let workerPath = Bundle.main.path(forResource: "Codex Hub Worker", ofType: nil) else {
+    guard let workerPath = Bundle.main.path(forResource: "Codex Hub", ofType: nil) else {
       showStartupFailure("正式包缺少启动 Worker。")
       NSApp.terminate(nil)
       return
@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            terminatedProcess.terminationStatus != 0 {
           let message: String
           switch terminatedProcess.terminationStatus {
-          case 20: message = "请先让旧版任务完成，退出旧注入器及其运行链路后重新打开。"
+          case 20: message = "未能确认旧注入器已退出。请退出 Codex Quota Injector 后重新打开。"
           case 21: message = "旧版数据迁移未完成。请保存编辑，等第三方平台任务完成并正常退出对应窗口，再核对新旧目录后重新打开。"
           default: message = "启动进程异常退出（状态码 \(terminatedProcess.terminationStatus)）。"
           }

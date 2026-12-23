@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdtemp, open, readdir, rename, rm } from "node:fs/promises";
+import { chmod, link, lstat, mkdtemp, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { dataRoot, privateDir, readJson, run, writeJson } from "../platform.mjs";
 import { newer, product, releasesUrl, repository, runtimeName, versionPattern } from "./artifacts.mjs";
@@ -78,15 +78,23 @@ export async function executable(version, expectedDigest) {
   const asset = checkManifest(await readJson(join(dir, "release.json")), version);
   if (expectedDigest && asset.digest !== expectedDigest) throw new Error("本地更新包与发布记录不符");
   const path = join(dir, worker);
-  const info = await lstat(path);
-  if (!info.isFile() || (!windows && info.uid !== process.getuid()) || info.size !== asset.size) {
+  const info = await lstat(path, { bigint: true });
+  if (!info.isFile() || (!windows && info.uid !== BigInt(process.getuid())) || info.size !== BigInt(asset.size)) {
     throw new Error("安装目录无效");
   }
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   if ("sha256:" + hash.digest("hex") !== asset.digest) throw new Error("更新包摘要不符");
-  if (!windows) await run("/usr/bin/codesign", ["--verify", "--strict", path]);
-  return path;
+  if (windows) return path;
+  await run("/usr/bin/codesign", ["--verify", "--strict", path]);
+  // 旧更新包只有 worker。新入口必须与已校验的程序是同一个文件。
+  const named = join(dir, "Codex Hub");
+  const alias = await lstat(named, { bigint: true }).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!alias) return path;
+  if (alias.dev !== info.dev || alias.ino !== info.ino) throw new Error("更新程序入口不一致");
+  return named;
 }
 
 async function download(body, output, file, report) {
@@ -140,7 +148,7 @@ export async function prepare({ manifest }, signal, report) {
       signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
     });
     if (!response.ok) throw new Error("下载失败");
-    const path = join(dir, worker);
+    const path = join(dir, windows ? worker : "Codex Hub");
     const output = await open(path, "wx", 0o600);
     try {
       await download(response.body, output, file, report);
@@ -148,6 +156,8 @@ export async function prepare({ manifest }, signal, report) {
     if (!windows) {
       await chmod(path, 0o500);
       await run("/usr/bin/codesign", ["--verify", "--strict", path]);
+      // 旧版启动器固定校验 worker，保留该入口并用同一份程序提供活动监视器名称。
+      await link(path, join(dir, worker));
     }
     await writeJson(join(dir, "release.json"), manifest);
     await rename(dir, target);
@@ -169,9 +179,12 @@ export async function collectVersions() {
   for (const value of await readdir(versions)) {
     if (!versionPattern.test(value) || keep.has(value)) continue;
     const dir = join(versions, value);
-    if ((await readdir(dir)).sort().join() !== "release.json," + worker) continue;
-    await executable(value);
-    const owners = windows ? await executableInUse(join(dir, worker)) : await run("/usr/sbin/lsof", ["-t", join(dir, worker)])
+    const files = new Set(await readdir(dir));
+    if (!files.delete("release.json") || !files.delete(worker)) continue;
+    if (!windows) files.delete("Codex Hub");
+    if (files.size) continue;
+    const path = await executable(value);
+    const owners = windows ? await executableInUse(path) : await run("/usr/sbin/lsof", ["-t", path])
       .then(() => true, error => error.code !== 1 || !!error.stderr);
     if (!owners) await rm(dir, { recursive: true });
   }

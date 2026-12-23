@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { knownDesktop, powershell, samePath, tcpOwners } from "../windows.mjs";
+import { basename, dirname, join } from "node:path";
+import { knownDesktop, localData, powershell, samePath, tcpOwners } from "../windows.mjs";
+import { isLegacyProject } from "../platform.mjs";
 export { showLaunchError } from "../windows.mjs";
 
-export const listeners = port => tcpOwners(port, true);
+export const listeners = tcpOwners;
 
 export async function launch(executable, args, env, cwd) {
   const child = spawn(executable, args, { env, cwd, detached: true, stdio: "ignore" });
@@ -38,6 +40,28 @@ async function processes(filter) {
 export async function identity(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   return (await processes("ProcessId=" + pid))[0] ?? null;
+}
+
+export async function legacyProcesses() {
+  const items = await processes("Name='Codex Quota Injector.exe' OR Name LIKE 'codex-quota-relay-windows-%.exe' OR (Name='node.exe' AND CommandLine LIKE '%launcher.mjs%')");
+  if (!items.length) return [];
+  // 0.x 安装器允许自选目录，只认当前用户登记的安装位置和旧版源码工程。
+  const installed = await powershell("[Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\\Software\\Codex Quota Injector', 'InstallDir', $null)");
+  const root = installed || join(localData, "Programs", "Codex Quota Injector");
+  const found = [];
+  for (const item of items) {
+    const name = basename(item.executable);
+    if (samePath(item.executable, join(root, "Codex Quota Injector.exe"))) {
+      found.push(item);
+    } else if (/^codex-quota-relay-windows-0\.\d+\.\d+\.exe$/i.test(name)) {
+      const dir = dirname(item.executable);
+      if (samePath(dir, join(root, "relay")) || (basename(dir) === "build" && await isLegacyProject(dirname(dir)))) found.push(item);
+    } else if (name.toLowerCase() === "node.exe") {
+      const script = item.command.match(/^(?:"[^"]+"|\S+)\s+"?([a-z]:[\\/][^"]*[\\/]src[\\/]launcher\.mjs)"?(?:\s|$)/i);
+      if (script && await isLegacyProject(dirname(dirname(script[1])))) found.push(item);
+    }
+  }
+  return found;
 }
 
 function argument(command, name) {

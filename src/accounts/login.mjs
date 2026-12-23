@@ -3,7 +3,8 @@ import { mkdtemp, rename, rm, realpath } from "node:fs/promises";
 import { AccountStore, decryptAccountFile } from "../account-store.mjs";
 import { sha256 } from "../account-manager/contract.mjs";
 import { officialLoginStatus } from "../instances/config.mjs";
-import { dataRoot, desktopEnvironment, legacyRunning, readJson, readLegacyFile, run, writeJson } from "../platform.mjs";
+import { dataRoot, desktopEnvironment, readJson, readLegacyFile, run, writeJson } from "../platform.mjs";
+import { legacyRunning } from "../instances/desktop.mjs";
 
 export async function readLogin(home, backend) {
   if (backend === "auto" || backend === "keyring") {

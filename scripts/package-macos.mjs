@@ -14,7 +14,8 @@ const appPath = resolve(releaseDir, "Codex Hub.app");
 const contents = resolve(appPath, "Contents");
 const executable = resolve(contents, "MacOS", "Codex Hub");
 const resources = resolve(contents, "Resources");
-const worker = resolve(resources, "Codex Hub Worker");
+// 后台进程沿用可执行文件名，和启动器在活动监视器中显示同一名称。
+const worker = resolve(resources, "Codex Hub");
 const launcherSource = resolve(root, "src", "macos-launcher.swift");
 const launcher = resolve(root, "build", `macos-launcher-${options.architecture}`);
 const swiftArchitecture = options.architecture === "x64" ? "x86_64" : "arm64";

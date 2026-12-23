@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { once } from "node:events";
 import { isSea } from "node:sea";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import pkg from "../package.json" with { type: "json" };
-import { acquire, dataRoot, privateDir, readJson, writeJson, legacyRunning } from "./platform.mjs";
+import { acquire, dataRoot, privateDir, readJson, writeJson } from "./platform.mjs";
 import { panelSocket, query, serve, profileFor, socketRoot } from "./instances/local.mjs";
-import { inspect } from "./instances/desktop.mjs";
+import { inspect, legacyRunning, stopLegacyInjector } from "./instances/desktop.mjs";
 import { current, executable, pointerPath, newer } from "./updater/release.mjs";
 import { showLaunchError, retirePreviousInstaller } from "./windows.mjs";
 import { migratePrevious, MigrationError, requireMigrationComplete } from "./migrate-direct.mjs";
@@ -306,6 +306,10 @@ async function replacePanel(owner, socket = panelSocket) {
 
 async function run() {
   if (!["darwin", "win32"].includes(process.platform)) throw new Error("当前仅支持 macOS 和 Windows");
+  // 旧启动器仍从 worker 启动。兼容进程需保留完整命令行，供面板核对程序路径。
+  if (process.platform === "darwin" && isSea() && role !== "--provider" && basename(process.execPath) === "worker") {
+    process.title = "Codex Hub";
+  }
   process.umask(0o077);
   if (!isSea() && !process.send && ["--explicit-start", "--attach"].includes(role)) {
     const { supervise } = await import("../scripts/dev-supervisor.mjs");
@@ -321,12 +325,16 @@ async function run() {
     return devSession(null);
   }
   if (!["--attach", "--explicit-start", "--restore", "--installed"].includes(role)) throw new Error("缺少启动方式");
-  if (await legacyRunning()) {
-    await reportLaunchError("请先正常退出旧注入器及其链路，现有桌面保持运行");
+  const explicit = role === "--explicit-start" || role === "--installed";
+  try {
+    // 仅在用户打开面板时处理 0.x 进程，自动回退不接管旧版。
+    if (explicit || role === "--attach") await stopLegacyInjector();
+    else if (await legacyRunning()) throw new Error("旧注入器仍在运行");
+  } catch {
+    await reportLaunchError("未能确认旧注入器已退出。请退出 Codex Quota Injector 后重新打开。");
     process.exitCode = 20;
     return;
   }
-  const explicit = role === "--explicit-start" || role === "--installed";
   if (role === "--explicit-start" || role === "--attach") {
     try {
       await migratePrevious(async socket => {

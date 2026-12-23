@@ -6,6 +6,24 @@ import * as windows from "./windows.mjs";
 const desktop = process.platform === "win32" ? windows : mac;
 export const { identity, listeners, officialProcess, inspect, focus, confirmRestart, showLaunchError } = desktop;
 
+// 面板扫描、账号同步和更新交接只查询，不能在后台终止进程。
+export async function legacyRunning() {
+  return (await desktop.legacyProcesses()).length > 0;
+}
+
+export async function stopLegacyInjector() {
+  const processes = await desktop.legacyProcesses();
+  if (!processes.length) return;
+  for (const entry of processes) {
+    try { await desktop.forceQuit(entry); }
+    catch (error) {
+      // 主进程退出时，旧版子进程可能已自行结束。
+      if ((await identity(entry.pid))?.started === entry.started) throw error;
+    }
+  }
+  if (await legacyRunning()) throw new Error("旧注入器仍在运行");
+}
+
 // 确认只对弹窗打开时的官方进程有效，不能把同意重启的操作转给新窗口。
 export async function forceQuitOfficial(entry) {
   const current = await officialProcess();

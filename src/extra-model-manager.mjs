@@ -15,7 +15,8 @@ import {
   MODEL_CAPABILITY_PROBE_VERSION,
   probeModelCompatibility,
 } from "./model-capability-probe.mjs";
-import { defaultAccountDataDir, legacyRunning, readLegacyFile, writeJson } from "./platform.mjs";
+import { defaultAccountDataDir, readLegacyFile, writeJson } from "./platform.mjs";
+import { legacyRunning } from "./instances/desktop.mjs";
 import { queuePlatformCleanup } from "./instances/cache.mjs";
 
 const STORE_VERSION = 17;

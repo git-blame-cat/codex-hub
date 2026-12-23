@@ -186,7 +186,7 @@ export async function retirePreviousInstaller() {
   `, { CODEX_HUB_INSTALL_BACKUP: join(localData, "Codex Hub", "previous-installer") });
 }
 
-export async function tcpOwners(port, loopbackOnly = false) {
+export async function tcpOwners(port) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("端口无效");
   const { stdout } = await exec(join(system, "netstat.exe"), ["-ano", "-p", "tcp"],
     { windowsHide: true, timeout: 5000, maxBuffer: 8 << 20 });
@@ -194,20 +194,11 @@ export async function tcpOwners(port, loopbackOnly = false) {
   for (const line of stdout.split(/\r?\n/)) {
     const [protocol, local, remote, , pid] = line.trim().split(/\s+/);
     if (protocol !== "TCP" || !local?.endsWith(":" + port) || remote !== "0.0.0.0:0") continue;
-    if (loopbackOnly && local !== "127.0.0.1:" + port) throw new Error("监听地址不属于本机回环");
+    if (local !== "127.0.0.1:" + port) throw new Error("监听地址不属于本机回环");
     if (!/^\d+$/.test(pid)) throw new Error("无法确认监听进程");
     owners.add(Number(pid));
   }
   return [...owners];
-}
-
-export async function windowsLegacyRunning() {
-  if ((await tcpOwners(49229)).length) return true;
-  return (await powershell(String.raw`
-    $old = Get-CimInstance Win32_Process -Filter "Name='Codex Quota Injector.exe' OR Name LIKE 'codex-quota-relay-windows-%' OR Name='node.exe'" |
-      Where-Object { $_.Name -ne 'node.exe' -or $_.CommandLine -match 'codex-quota-injector[\\/]src[\\/]launcher\.mjs' }
-    if ($old) { 'yes' }
-  `)) === "yes";
 }
 
 export async function executableInUse(path) {

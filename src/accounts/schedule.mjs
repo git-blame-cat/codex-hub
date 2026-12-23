@@ -3,7 +3,8 @@ import { AccountManager } from "../account-manager.mjs";
 import { AccountWakeupManager } from "../account-wakeup.mjs";
 import { openAccounts } from "./login.mjs";
 import { effectiveConfig } from "../instances/config.mjs";
-import { desktopEnvironment, legacyRunning, officialHome, resolveCodexExecutable, readJson } from "../platform.mjs";
+import { desktopEnvironment, officialHome, resolveCodexExecutable, readJson } from "../platform.mjs";
+import { legacyRunning } from "../instances/desktop.mjs";
 import { join } from "node:path";
 
 export class Accounts {

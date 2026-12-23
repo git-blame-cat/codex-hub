@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isSea } from "node:sea";
 import { DatabaseSync } from "node:sqlite";
-import { localData, roamingData, protectRoot, resolveWindowsDesktop, samePath, windowsCli, windowsLegacyRunning } from "./windows.mjs";
+import { localData, roamingData, protectRoot, resolveWindowsDesktop, samePath, windowsCli } from "./windows.mjs";
 import { atomicWrite } from "./account-manager/contract.mjs";
 
 export const run = promisify(execFile);
@@ -61,6 +61,12 @@ export async function readJson(path, missing = null) {
   catch (error) { if (error.code === "ENOENT") return missing; throw error; }
 }
 
+// 通用 Node 进程不能仅凭脚本名终止，必须能确认是 0.x 注入器工程。
+export async function isLegacyProject(root) {
+  const pkg = await readJson(join(root, "package.json")).catch(() => null);
+  return pkg?.name === "codex-quota-injector" && /^0\.\d+\.\d+$/.test(pkg.version);
+}
+
 // 登录账号和第三方配置分别导入，只读取当前用户旧目录中的普通文件。
 export async function readLegacyFile(name) {
   const path = join(windows ? roamingData : support, "Codex Quota Injector", name);
@@ -98,15 +104,4 @@ export function desktopEnvironment(profile, token) {
     CODEX_ELECTRON_USER_DATA_PATH: profile.desktop, CODEX_HUB_LOCAL_ACCESS_TOKEN: token,
   });
   return env;
-}
-
-export async function legacyRunning() {
-  if (windows) return windowsLegacyRunning();
-  // 旧注入器固定持有 49229。只读检查，绝不发送旧协议的接管指令。
-  try {
-    const { stdout } = await run("/usr/sbin/lsof", ["-nP", "-tiTCP:49229", "-sTCP:LISTEN"]);
-    if (stdout.trim()) return true;
-  } catch (error) { if (error.code !== 1 || error.stderr) throw new Error("无法确认旧注入器状态"); }
-  const { stdout } = await run("/bin/ps", ["-U", String(process.getuid()), "-ww", "-o", "command="], { maxBuffer: 8 << 20 });
-  return stdout.split("\n").some(line => /Codex Quota Injector (?:Shim|Worker)|codex-quota-injector\/src\/launcher\.mjs/.test(line));
 }
