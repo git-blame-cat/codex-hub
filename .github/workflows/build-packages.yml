@@ -15,9 +15,6 @@ concurrency:
   group: packages-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  NODE_RUNTIME_VERSION: 26.15.0
-
 jobs:
   release-notes:
     name: Validate release notes
@@ -29,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_RUNTIME_VERSION }}
+          node-version-file: scripts/.node-version
 
       - name: Validate version release notes
         shell: bash
@@ -65,24 +62,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_RUNTIME_VERSION }}
+          node-version-file: scripts/.node-version
           cache: npm
 
       - name: Install build dependencies
         run: npm ci
 
-      - name: Download official Node.js runtimes
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build/node-runtimes
-          cd build/node-runtimes
-          base="https://nodejs.org/dist/v${NODE_RUNTIME_VERSION}"
-          curl -fL --retry 3 -O "${base}/SHASUMS256.txt"
-          archive="node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}.tar.gz"
-          curl -fL --retry 3 -O "${base}/${archive}"
-          grep " ${archive}$" SHASUMS256.txt | shasum -a 256 -c -
-          tar -xzf "${archive}"
+      - name: Cache official Node.js runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Codex Hub/node-runtimes
+          key: node-runtime-${{ runner.os }}-${{ matrix.architecture }}-${{ hashFiles('scripts/.node-version', 'scripts/node-shasums.json') }}
 
       - name: Import macOS signing identity
         shell: bash
@@ -91,23 +81,8 @@ jobs:
           MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD }}
         run: bash scripts/setup-macos-signing.sh
 
-      - name: Build native Hub runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm run build:sea -- \
-            --node-binary "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}/bin/node" \
-            --output "build/native/Codex Hub-${{ matrix.architecture }}"
-
-      - name: Package architecture DMG
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm run package:macos -- \
-            --architecture "${{ matrix.architecture }}" \
-            --input-executable "build/native/Codex Hub-${{ matrix.architecture }}" \
-            --node-license "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}/LICENSE" \
-            --output-dir "release/macos-${{ matrix.architecture }}"
+      - name: Build native Hub runtime and installer
+        run: npm run package -- --architecture ${{ matrix.architecture }}
 
       - name: Remove temporary signing keychain
         if: always() && env.MACOS_SIGNING_KEYCHAIN != ''
@@ -139,7 +114,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_RUNTIME_VERSION }}
+          node-version-file: scripts/.node-version
           cache: npm
 
       - name: Install build dependencies
@@ -151,31 +126,14 @@ jobs:
             choco install nsis --yes --no-progress
           }
 
-      - name: Download official Node.js runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $base = "https://nodejs.org/dist/v$env:NODE_RUNTIME_VERSION"
-          $archive = "node-v$env:NODE_RUNTIME_VERSION-win-${{ matrix.architecture }}.zip"
-          New-Item -ItemType Directory -Force -Path "build/node-runtimes" | Out-Null
-          Invoke-WebRequest "$base/SHASUMS256.txt" -OutFile "build/node-runtimes/SHASUMS256.txt"
-          Invoke-WebRequest "$base/$archive" -OutFile "build/node-runtimes/$archive"
-          $line = Select-String -Path "build/node-runtimes/SHASUMS256.txt" -Pattern " $archive$" | Select-Object -First 1
-          if (-not $line) { throw "Node.js checksum not found" }
-          $expected = ($line.Line -split '\s+')[0].ToLowerInvariant()
-          $actual = (Get-FileHash "build/node-runtimes/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw "Node.js checksum mismatch" }
-          Expand-Archive "build/node-runtimes/$archive" -DestinationPath "build/node-runtimes" -Force
+      - name: Cache official Node.js runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/Codex Hub/Cache/node-runtimes
+          key: node-runtime-${{ runner.os }}-${{ matrix.architecture }}-${{ hashFiles('scripts/.node-version', 'scripts/node-shasums.json') }}
 
-      - name: Build Windows runtime and installer
-        shell: pwsh
-        run: |
-          $arch = "${{ matrix.architecture }}"
-          $runtime = "build/node-runtimes/node-v$env:NODE_RUNTIME_VERSION-win-$arch"
-          $binary = "build/native/Codex Hub-$arch.exe"
-          npm run build:sea -- --node-binary "$runtime/node.exe" --output "$binary"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run package:windows -- --architecture "$arch" --input-executable "$binary" --node-license "$runtime/LICENSE" --output-dir "release/windows-$arch"
+      - name: Build native Hub runtime and installer
+        run: npm run package -- --architecture ${{ matrix.architecture }}
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
@@ -208,7 +166,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_RUNTIME_VERSION }}
+          node-version-file: scripts/.node-version
 
       - name: Create update manifest
         env:

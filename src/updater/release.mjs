@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, link, lstat, mkdtemp, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { dataRoot, privateDir, readJson, run, writeJson } from "../platform.mjs";
+import { dataRoot, privateDir, readJson, run, verifyPrivateDir, writeJson } from "../platform.mjs";
 import { newer, product, releasesUrl, repository, runtimeName, versionPattern } from "./artifacts.mjs";
 import { executableInUse } from "../windows.mjs";
 import { identity } from "../instances/desktop.mjs";
@@ -13,6 +13,7 @@ export { newer };
 const api = "https://api.github.com/repos/" + repository + "/releases";
 const windows = process.platform === "win32";
 const worker = windows ? "worker.exe" : "worker";
+const programFiles = windows ? [worker] : [worker, "Codex Hub"];
 const versions = join(dataRoot, windows ? "versions-" + process.arch : "versions");
 export const pointerPath = join(dataRoot, windows ? "current-" + process.arch + ".json" : "current.json");
 export const current = () => readJson(pointerPath, { version: pkg.version, previous: null });
@@ -73,8 +74,8 @@ export async function fetchRelease() {
 
 export async function executable(version, expectedDigest) {
   if (!versionPattern.test(version)) throw new Error("版本无效");
-  await privateDir(versions);
-  const dir = await privateDir(join(versions, version));
+  // 只读校验不能创建空版本目录，否则下次更新会误以为已有下载。
+  const dir = await verifyPrivateDir(join(versions, version));
   const asset = checkManifest(await readJson(join(dir, "release.json")), version);
   if (expectedDigest && asset.digest !== expectedDigest) throw new Error("本地更新包与发布记录不符");
   const path = join(dir, worker);
@@ -126,6 +127,11 @@ async function download(body, output, file, report) {
   if ("sha256:" + hash.digest("hex") !== file.digest) throw new Error("包内容不匹配");
 }
 
+async function inUse(path) {
+  if (windows) return executableInUse(path);
+  return run("/usr/sbin/lsof", ["-t", path]).then(() => true, error => error.code !== 1 || !!error.stderr);
+}
+
 export async function prepare({ manifest }, signal, report) {
   const { version } = manifest;
   const file = checkManifest(manifest, version);
@@ -136,13 +142,17 @@ export async function prepare({ manifest }, signal, report) {
   const published = releaseAsset(github, version);
   if (published.digest !== file.digest || published.size !== file.size) throw new Error("发布文件与清单不一致");
   await privateDir(versions);
+  const target = join(versions, version);
+  const existing = await verifyPrivateDir(target).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (existing) {
+    report({ phase: "verifying" });
+    const cached = await executable(version, file.digest).catch(() => null);
+    if (cached) return cached;
+  }
   const dir = await mkdtemp(join(versions, ".download-"));
   try {
-    const target = join(versions, version);
-    if (await lstat(target).catch(() => null)) {
-      report({ phase: "verifying" });
-      return await executable(version, file.digest);
-    }
     report({ phase: "connecting" });
     const response = await fetch(published.browser_download_url, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
@@ -160,6 +170,15 @@ export async function prepare({ manifest }, signal, report) {
       await link(path, join(dir, worker));
     }
     await writeJson(join(dir, "release.json"), manifest);
+    // 新包验完再隔离坏包。未知文件、链接和在用程序留在原位。
+    if (existing) {
+      for (const item of await readdir(target, { withFileTypes: true })) {
+        if (item.isFile() && item.name === "release.json") continue;
+        if (!item.isFile() || !programFiles.includes(item.name)) throw new Error("更新目录包含未知文件");
+        if (await inUse(join(target, item.name))) throw new Error("更新程序仍在使用");
+      }
+      await rename(target, join(versions, `.invalid-${version}-${randomUUID()}`));
+    }
     await rename(dir, target);
     return await executable(version, file.digest);
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -174,18 +193,15 @@ export async function collectVersions() {
     const record = await readJson(join(dataRoot, "instances", dir.name, "runtime.json"));
     if (!record?.worker) continue;
     if ((await profileFor(record.id)).dir !== join(dataRoot, "instances", dir.name)) return;
-    if (await identity(record.worker) || await identity(record.pid)) keep.add(record.version);
+    if ((await identity(record.worker))?.started === record.workerStarted ||
+        (await identity(record.pid))?.started === record.started) keep.add(record.version);
   }
   for (const value of await readdir(versions)) {
     if (!versionPattern.test(value) || keep.has(value)) continue;
     const dir = join(versions, value);
     const files = new Set(await readdir(dir));
-    if (!files.delete("release.json") || !files.delete(worker)) continue;
-    if (!windows) files.delete("Codex Hub");
-    if (files.size) continue;
-    const path = await executable(value);
-    const owners = windows ? await executableInUse(path) : await run("/usr/sbin/lsof", ["-t", path])
-      .then(() => true, error => error.code !== 1 || !!error.stderr);
-    if (!owners) await rm(dir, { recursive: true });
+    if (!files.delete("release.json") || !files.has(worker) || [...files].some(name => !programFiles.includes(name))) continue;
+    const path = await executable(value).catch(() => null);
+    if (path && !await inUse(path)) await rm(dir, { recursive: true });
   }
 }

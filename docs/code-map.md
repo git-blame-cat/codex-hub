@@ -9,7 +9,7 @@
 | [主入口](../src/main.mjs) | 分派面板、平台、统计和候选版本。开发版和正式版共用面板锁。`--attach` 只附着，`--explicit-start` 可打开官方窗口 |
 | [开发版启动与重载](../scripts/dev-supervisor.mjs) | 保持启动终端和源码监听，合并连续保存，按内容区分页面与后端变化。仅通过父子进程通道协调自己启动的面板 |
 | [平台与目录](../src/platform.mjs) · [本地接口](../src/instances/local.mjs) | 新数据根目录、macOS 套接字、Windows 私有目录内登记的随机命名管道与令牌、进程锁、旧链路识别、独立资料目录 |
-| [桌面生命周期](../src/instances/desktop.mjs) | 共用启动和退出前的空闲检查。按 PID 聚焦或处理用户明确要求的重新打开 |
+| [桌面生命周期](../src/instances/desktop.mjs) | 按本次桌面启动时间检查活动任务，确认当前会话历史已落盘。按 PID 聚焦或处理用户明确要求的重新打开 |
 | [macOS 进程](../src/instances/mac.mjs) | 由 Launch Services 独立启动桌面，按返回的 PID 和启动时间跟踪平台窗口。仅接受桌面自身及同用户直属子进程继承的同一回环监听套接字 |
 | [Windows 运行环境](../src/windows.mjs) · [Windows 进程](../src/instances/windows.mjs) | 发现安装目录，按 Store 版本准备原样副本，核对用户 SID、进程创建时刻、程序路径、资料目录及回环监听 PID |
 | [实例管理](../src/instances/manager.mjs) | 按平台合并启动，登记启动 ID，确认停用。主进程不等待模型流，也不负责重放失败请求 |
@@ -19,9 +19,9 @@
 
 ## 模型与账号
 
-- [模型配置](../src/extra-model-manager.mjs)在面板持锁且新版配置文件不存在时，从旧目录读取第 16 版配置，校验后原子写入第 17 版。此后按平台版本串行保存。检测结果和已启用的运行配置分开。编辑器完整回显本地明文 Key。冲突保留草稿，取消编辑再进入可取最新版本。
+- [模型配置](../src/extra-model-manager.mjs)只加载 Hub 本地配置，按平台版本串行保存。检测结果和已启用的运行配置分开。编辑器完整回显本地明文 Key。冲突保留草稿，取消编辑再进入可取最新版本。
 - [单平台接口](../src/providers/server.mjs)提供本机目录和受令牌保护的 Responses 入口。[模型映射](../src/providers/model.mjs)、[输入处理](../src/providers/request.mjs)、[Chat 转换](../src/chat-compat-proxy/chat-transport.mjs)与 [Responses 适配](../src/responses-tool-adapter.mjs)共用同一平台的工具历史。禁止跨平台回退。
-- [首次接入](../src/accounts/login.mjs)只读旧索引、账号密文和旧密钥，按独立目录一次发布新库。[加密库](../src/account-store.mjs)负责串行保存。[账号管理](../src/account-manager.mjs)与[凭据续期](../src/account-manager/tokens.mjs)跟踪凭据代次和未确认的续期。无法确定结果时停止自动重用该凭据。
+- [官方登录](../src/accounts/login.mjs)读取当前凭据。[加密库](../src/account-store.mjs)在 Hub 的 `login/` 目录中串行保存账号和唤醒计划。[账号管理](../src/account-manager.mjs)与[凭据续期](../src/account-manager/tokens.mjs)跟踪凭据代次和未确认的续期。无法确定结果时停止自动重用该凭据。
 - [账号迁移](../src/account-manager/transfer.mjs)按点击时的当前账号 ID 核对官方登录。临时导出跳过当前账号续期，完整转移排除当前账号。迁移页面只接收有效期、可选状态及操作结果。文件与剪贴板共用同一份 JSON，复制由后台通过标准输入写给系统剪贴板，失败时不自动转成文件导出。
 - [到期调度](../src/accounts/schedule.mjs)复用同账号请求，最多两个并发查询。[唤醒计划](../src/account-wakeup.mjs)按本地日期和时段预先记录执行权，时区或系统时钟跳变时重排，错过的任务不补发。
 

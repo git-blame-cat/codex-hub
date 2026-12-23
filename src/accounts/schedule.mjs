@@ -1,11 +1,9 @@
 import { hasUsableCredentials } from "../account-manager/accounts.mjs";
 import { AccountManager } from "../account-manager.mjs";
 import { AccountWakeupManager } from "../account-wakeup.mjs";
-import { openAccounts } from "./login.mjs";
 import { effectiveConfig } from "../instances/config.mjs";
-import { desktopEnvironment, officialHome, resolveCodexExecutable, readJson } from "../platform.mjs";
+import { desktopEnvironment, officialHome, resolveCodexExecutable } from "../platform.mjs";
 import { legacyRunning } from "../instances/desktop.mjs";
-import { join } from "node:path";
 
 export class Accounts {
   constructor(changed) {
@@ -29,11 +27,8 @@ export class Accounts {
     this.error = null;
     this.changed();
     try {
-      const store = await openAccounts();
+      const store = this.manager.store;
       await store.initialize();
-      this.manager.store = store;
-      this.wakeup.store = store;
-      this.summary = await readJson(join(store.dataDir, "import.json"));
       this.changed();
       const { config, policy } = await effectiveConfig(await resolveCodexExecutable(), officialHome, desktopEnvironment());
       this.origin = (config.model_provider && config.model_provider !== "openai") ||

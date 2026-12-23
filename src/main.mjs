@@ -9,8 +9,7 @@ import { acquire, dataRoot, privateDir, readJson, writeJson } from "./platform.m
 import { panelSocket, query, serve, profileFor, socketRoot } from "./instances/local.mjs";
 import { inspect, legacyRunning, stopLegacyInjector } from "./instances/desktop.mjs";
 import { current, executable, pointerPath, newer } from "./updater/release.mjs";
-import { showLaunchError, retirePreviousInstaller } from "./windows.mjs";
-import { migratePrevious, MigrationError, requireMigrationComplete } from "./migrate-direct.mjs";
+import { showLaunchError } from "./windows.mjs";
 import { CdpClient, pages } from "./cdp-client.mjs";
 
 const panelLock = join(dataRoot, "panel.lock");
@@ -22,7 +21,7 @@ class LaunchError extends Error {}
 
 function windowsLaunchMessage(error) {
   // 外部命令的原始异常可能包含整段脚本和用户路径，只显示已知原因。
-  if (error instanceof LaunchError || error instanceof MigrationError) return error.message;
+  if (error instanceof LaunchError) return error.message;
   if (error.message?.startsWith("无法确认数据目录归属")) return "无法确认数据目录的所有者。请用原来的 Windows 账号打开面板。";
   if (error.message?.startsWith("未能确认数据目录的私有权限")) return "无法确认数据目录的私有权限。请检查当前用户对应用数据目录的访问权限。";
   if (error.message === "私有目录真实路径不符合要求") return "应用数据目录路径异常，请检查是否使用了目录链接。";
@@ -277,26 +276,26 @@ async function devSession(session) {
   else process.exit(0);
 }
 
-async function panelRequest(request, socket = panelSocket) {
-  try { return await query(socket, request); }
+async function panelRequest(request) {
+  try { return await query(panelSocket, request); }
   catch { throw new LaunchError("暂时无法连接已运行的面板，请稍后重新打开。"); }
 }
 
-async function replacePanel(owner, socket = panelSocket) {
+async function replacePanel(owner) {
   // 旧版只返回 ok。重试前重新确认版本和面板类型。
   const deadline = Date.now() + 8000;
   for (;;) {
-    const result = await panelRequest({ op: "replace", pid: owner.pid ?? null }, socket);
+    const result = await panelRequest({ op: "replace", pid: owner.pid ?? null });
     if (result.ok) return;
     if (result.reason === "pending") throw new LaunchError("面板仍有未保存的编辑或未确认的操作，请处理后重新打开。");
     if (result.reason === "changed") throw new LaunchError("面板已切换，请重新打开。");
-    if (Date.now() >= deadline || (!owner.dev && socket === panelSocket)) {
+    if (Date.now() >= deadline || !owner.dev) {
       throw new LaunchError(result.reason === "busy" ? "面板仍在处理其他操作，请稍后重新打开。" :
         "请先保存面板中的编辑，等待当前操作完成后重新打开。");
     }
     await delay(400);
     if (!owner.pid) {
-      const current = await panelRequest({ op: "status" }, socket);
+      const current = await panelRequest({ op: "status" });
       if (!current.ok || current.dev !== owner.dev || current.version !== owner.version || current.pid) {
         throw new LaunchError("面板已切换，请重新打开。");
       }
@@ -320,37 +319,22 @@ async function run() {
   if (role === "--provider") return (await import("./instances/manager.mjs")).runProvider();
   if (role === "--usage") return (await import("./usage/service.mjs")).runUsage();
   if (role === "--candidate") return candidate();
-  if (role === "--dev-candidate" && !isSea() && process.send) {
-    await requireMigrationComplete();
-    return devSession(null);
-  }
+  if (role === "--dev-candidate" && !isSea() && process.send) return devSession(null);
   if (!["--attach", "--explicit-start", "--restore", "--installed"].includes(role)) throw new Error("缺少启动方式");
   const explicit = role === "--explicit-start" || role === "--installed";
+  // 只有确认旧注入器仍在运行才提示用户退出。系统查询失败不能报成旧任务。
+  let clear;
   try {
-    // 仅在用户打开面板时处理 0.x 进程，自动回退不接管旧版。
-    if (explicit || role === "--attach") await stopLegacyInjector();
-    else if (await legacyRunning()) throw new Error("旧注入器仍在运行");
+    clear = role === "--restore" ? !await legacyRunning() : await stopLegacyInjector();
   } catch {
-    await reportLaunchError("未能确认旧注入器已退出。请退出 Codex Quota Injector 后重新打开。");
-    process.exitCode = 20;
+    await reportLaunchError("无法读取系统进程信息，请检查权限后重新打开 Codex Hub。");
+    process.exitCode = 22;
     return;
   }
-  if (role === "--explicit-start" || role === "--attach") {
-    try {
-      await migratePrevious(async socket => {
-        const owner = await panelRequest({ op: "status" }, socket);
-        if (!owner.ok || !/^1\./.test(owner.version)) throw new MigrationError("无法核实旧版面板，已暂停迁移。");
-        await replacePanel(owner, socket);
-      });
-    } catch (error) {
-      if (process.platform === "darwin" && isSea()) {
-        console.error(error.message);
-        process.exitCode = 21;
-        return;
-      }
-      if (error instanceof MigrationError || error instanceof LaunchError || !isSea()) throw error;
-      throw new LaunchError("旧版数据迁移未完成，请检查目录权限和文件占用后重新打开 Codex Hub。");
-    }
+  if (!clear) {
+    await reportLaunchError("旧注入器仍在运行，请退出 Codex Quota Injector 后重新打开。");
+    process.exitCode = 20;
+    return;
   }
   if (role !== "--restore") {
     const guard = acquire(updateLock);
@@ -388,7 +372,9 @@ async function run() {
   if (!release) {
     const owner = await panelRequest({ op: "status" });
     if (!owner.ok) throw new LaunchError("无法确认当前面板状态，请稍后重新打开。");
-    if (isSea() && !owner.dev) {
+    // 手动打开更高版本时沿用面板交接，重复打开或回退启动不能挤掉正在运行的正式版。
+    const upgrade = explicit && newer(version, owner.version);
+    if (isSea() && !owner.dev && !upgrade) {
       if (explicit && !(await panelRequest({ op: "focus" })).ok) {
         throw new LaunchError("面板已在运行，暂时无法打开官方窗口，请稍后重试。");
       }
@@ -405,11 +391,8 @@ async function run() {
   if (!isSea() && process.send) await devSession(session);
 }
 
-run().then(async () => {
+run().then(() => {
   if (role === "--installed" && !process.exitCode && process.connected) process.send({ phase: "active" });
-  if (role === "--explicit-start" && !process.exitCode && isSea() && process.platform === "win32") {
-    await retirePreviousInstaller().catch(() => {});
-  }
 }).catch(async error => {
   if (!["--provider", "--usage", "--candidate"].includes(role)) {
     await reportLaunchError(isSea() && process.platform === "win32"

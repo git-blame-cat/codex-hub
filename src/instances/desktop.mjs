@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { inspectCodexShutdownReadiness } from "../lifecycle-shutdown-gate.mjs";
+import { requireIdleDesktop } from "../lifecycle-shutdown-gate.mjs";
 import * as mac from "./mac.mjs";
 import * as windows from "./windows.mjs";
 
@@ -13,26 +13,30 @@ export async function legacyRunning() {
 
 export async function stopLegacyInjector() {
   const processes = await desktop.legacyProcesses();
-  if (!processes.length) return;
+  if (!processes.length) return true;
   for (const entry of processes) {
     try { await desktop.forceQuit(entry); }
-    catch (error) {
+    catch {
       // 主进程退出时，旧版子进程可能已自行结束。
-      if ((await identity(entry.pid))?.started === entry.started) throw error;
+      if ((await identity(entry.pid))?.started === entry.started) return false;
     }
   }
-  if (await legacyRunning()) throw new Error("旧注入器仍在运行");
+  return !await legacyRunning();
 }
 
 // 确认只对弹窗打开时的官方进程有效，不能把同意重启的操作转给新窗口。
-export async function forceQuitOfficial(entry) {
+export async function forceQuitOfficial(profile, entry) {
   const current = await officialProcess();
-  if (!current || entry.id !== "official" || current.pid !== entry.pid || current.started !== entry.started ||
-      current.executable !== entry.executable || current.port !== null) {
+  const verified = await inspect(profile, entry);
+  if (!current || !verified || entry.id !== "official" || current.pid !== entry.pid || current.started !== entry.started ||
+      current.executable !== entry.executable || current.port !== entry.port) {
     throw new Error("官方窗口已变化，已取消重启");
   }
+  // 用户确认期间调试端口可能已恢复，此时保留原窗口。
+  if (verified.attached) return false;
   await desktop.forceQuit(current);
   if (await officialProcess()) throw new Error("已有官方窗口，未启动第二份");
+  return true;
 }
 
 export async function startDesktop(executable, profile, port, env) {
@@ -50,7 +54,10 @@ export async function startDesktop(executable, profile, port, env) {
 }
 
 export async function quitIdle(profile, entry, threadId) {
-  const state = await inspectCodexShutdownReadiness({ codexHome: profile.home, sqliteHome: profile.sqlite, threadId });
-  if (!state.ready) throw new Error("已有回合或历史仍在落盘，请稍后再试");
+  // 使用本次桌面进程的启动时间，面板重载不会改变任务的归属。Windows 记录的是 .NET UTC ticks。
+  const desktopStartedAt = process.platform === "win32"
+    ? Number(BigInt(entry.started) / 10000n) - 62135596800000 : Date.parse(entry.started);
+  if (!Number.isFinite(desktopStartedAt)) throw new Error("无法核实桌面启动时间，已取消重启");
+  await requireIdleDesktop(profile, desktopStartedAt, threadId);
   await desktop.requestQuit(profile, entry);
 }

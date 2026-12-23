@@ -5,7 +5,11 @@ import { knownDesktop, localData, powershell, samePath, tcpOwners } from "../win
 import { isLegacyProject } from "../platform.mjs";
 export { showLaunchError } from "../windows.mjs";
 
-export const listeners = tcpOwners;
+export async function listeners(port) {
+  const owners = await tcpOwners(port);
+  if (owners.some(owner => owner.address !== "127.0.0.1:" + port)) throw new Error("监听地址不属于本机回环");
+  return [...new Set(owners.map(owner => owner.pid))];
+}
 
 export async function launch(executable, args, env, cwd) {
   const child = spawn(executable, args, { env, cwd, detached: true, stdio: "ignore" });
@@ -77,8 +81,8 @@ export async function officialProcess() {
   for (const item of await processes("Name='ChatGPT.exe' OR Name='Codex.exe'")) {
     if (/--user-data-dir(?:=|\s)/i.test(item.command) || !await knownDesktop(item.executable)) continue;
     const { pid, started, executable } = item;
-    const port = argument(item.command, "remote-debugging-port");
-    found.push({ pid, started, executable, port: port === undefined ? null : Number(port) });
+    const port = Number(argument(item.command, "remote-debugging-port"));
+    found.push({ pid, started, executable, port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : null });
   }
   if (found.length > 1) throw new Error("官方实例归属不明，未自动接管");
   return found[0];
@@ -93,8 +97,9 @@ export async function inspect(profile, entry) {
   if (!entry.port || Number(argument(item.command, "remote-debugging-port")) !== entry.port) {
     return { ...entry, attached: false };
   }
-  const owners = await listeners(entry.port);
-  return { ...entry, attached: owners.length === 1 && owners[0] === item.pid };
+  const owners = await tcpOwners(entry.port);
+  const attached = owners.length === 1 && owners[0].pid === item.pid && owners[0].address === "127.0.0.1:" + entry.port;
+  return { ...entry, attached };
 }
 
 export async function focus(profile, entry) {

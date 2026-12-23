@@ -15,8 +15,7 @@ import {
   MODEL_CAPABILITY_PROBE_VERSION,
   probeModelCompatibility,
 } from "./model-capability-probe.mjs";
-import { defaultAccountDataDir, readLegacyFile, writeJson } from "./platform.mjs";
-import { legacyRunning } from "./instances/desktop.mjs";
+import { defaultAccountDataDir, writeJson } from "./platform.mjs";
 import { queuePlatformCleanup } from "./instances/cache.mjs";
 
 const STORE_VERSION = 17;
@@ -76,41 +75,9 @@ export class ExtraModelManager {
       if (error.code !== "ENOENT") {
         this.readOnly = true;
         this.setError("模型管理配置不可读或版本不兼容，已禁止覆盖");
-      } else if (this.dataDir === defaultAccountDataDir()) {
-        await this.#importLegacyPlatforms();
       }
     }
     return this.getViewModel();
-  }
-
-  // 面板持锁时才初始化。只在本版文件不存在时导入，避免恢复已删除的平台和已清空的 Key。
-  async #importLegacyPlatforms() {
-    let raw;
-    try {
-      raw = await readLegacyFile(SETTINGS_FILE);
-    } catch (error) {
-      if (error.code !== "ENOENT") this.setError("旧版平台配置不可读，未导入。请检查文件权限后重新接入面板");
-      return;
-    }
-    try {
-      const old = JSON.parse(raw);
-      if (old?.version !== 16 || !Array.isArray(old.platforms)) {
-        this.setError("仅支持导入 0.x 的第 16 版平台配置，已保留旧文件");
-        return;
-      }
-      // 复用正常加载时的地址、模型和检测指纹校验。兼容进程还会核对磁盘上的平台版本。
-      const next = normalizeSettings({ ...old, version: STORE_VERSION });
-      for (const platform of next.platforms) platform.revision = 1;
-      if (await legacyRunning()) {
-        this.setError("旧版仍在运行，退出旧版后请重新接入面板");
-        return;
-      }
-      await this.#persist(next);
-      this.settings = next;
-    } catch {
-      // JSON 解析错误可能包含配置原文，不能直接展示。
-      this.setError("旧版平台配置校验或保存失败，未导入。旧文件已保留");
-    }
   }
 
   getViewModel() {

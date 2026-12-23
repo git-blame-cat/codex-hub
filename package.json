@@ -1,6 +1,6 @@
 {
   "name": "codex-hub",
-  "version": "1.0.38",
+  "version": "1.0.40",
   "private": true,
   "type": "module",
   "description": "Account, model and usage management for Codex on macOS and Windows",
@@ -11,6 +11,7 @@
     "launch": "node src/main.mjs --explicit-start",
     "analyze:requests": "node scripts/analyze-model-request-diagnostics.mjs",
     "preview": "node src/preview-server.mjs",
+    "package": "node scripts/package.mjs",
     "build:sea": "node scripts/build-sea.mjs",
     "package:windows": "node scripts/package-windows.mjs",
     "package:macos": "node scripts/package-macos.mjs"

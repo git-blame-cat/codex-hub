@@ -6,14 +6,13 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isSea } from "node:sea";
 import { DatabaseSync } from "node:sqlite";
-import { localData, roamingData, protectRoot, resolveWindowsDesktop, samePath, windowsCli } from "./windows.mjs";
+import { localData, protectRoot, resolveWindowsDesktop, samePath, windowsCli } from "./windows.mjs";
 import { atomicWrite } from "./account-manager/contract.mjs";
 
 export const run = promisify(execFile);
 const windows = process.platform === "win32";
 const support = join(homedir(), "Library", "Application Support");
 export const dataRoot = join(windows ? localData : support, "Codex Hub");
-export const previousRoot = join(windows ? localData : support, "Codex Quota Direct");
 let rootPermissions;
 export const officialHome = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
 export const runtimeArgs = isSea() ? [] : [process.argv[1]];
@@ -49,7 +48,6 @@ export async function verifyPrivateDir(path) {
   if (!stat.isDirectory() || !samePath(await realpath(path), path)) throw new Error("私有目录真实路径不符合要求");
   if (windows) {
     if (path === dataRoot) await (rootPermissions ??= protectRoot(path));
-    if (path === previousRoot) await protectRoot(path, true);
   } else if (stat.uid !== process.getuid() || (stat.mode & 0o077)) {
     throw new Error("私有目录权限不符合要求");
   }
@@ -65,16 +63,6 @@ export async function readJson(path, missing = null) {
 export async function isLegacyProject(root) {
   const pkg = await readJson(join(root, "package.json")).catch(() => null);
   return pkg?.name === "codex-quota-injector" && /^0\.\d+\.\d+$/.test(pkg.version);
-}
-
-// 登录账号和第三方配置分别导入，只读取当前用户旧目录中的普通文件。
-export async function readLegacyFile(name) {
-  const path = join(windows ? roamingData : support, "Codex Quota Injector", name);
-  const info = await lstat(path);
-  if (!info.isFile() || (!windows && info.uid !== process.getuid()) || !samePath(await realpath(path), path)) {
-    throw new Error("旧版数据文件路径异常");
-  }
-  return readFile(path, "utf8");
 }
 
 export const writeJson = (path, value) => atomicWrite(path, JSON.stringify(value) + "\n");

@@ -44,13 +44,7 @@ export class Panel {
       (usage.updatedAt && usage.status === "error" ? " · 快照 " + new Date(usage.updatedAt).toLocaleString("zh-CN") : "") : "";
     if (id !== "official") return warning;
     if (this.accounts.error) return this.accounts.error;
-    if (warning) return warning;
-    // 首次导入记录会跨启动保留，非活动和重复账号属于正常跳过项。
-    const counts = this.accounts.summary;
-    const issues = [];
-    if (counts?.incomplete) issues.push(counts.incomplete + " 个账号凭据不全");
-    if (counts?.damaged) issues.push(counts.damaged + " 个账号无法读取");
-    return issues.length ? "导入旧版账号时有 " + issues.join("，") + "，原数据已保留" : "";
+    return warning;
   }
 
   changed() {

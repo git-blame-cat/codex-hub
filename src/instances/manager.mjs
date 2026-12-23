@@ -50,10 +50,10 @@ export class Instances {
     }
     const entry = await inspect(profile, old);
     if (!entry) {
+      // 进程身份已由 inspect 核对，旧 PID 可能被复用。启动和退出期间由平台锁保护。
       const release = acquire(profile.lock);
       if (!release) throw new Error("平台正在启动或退出");
       release();
-      if (old?.pid && await identity(old.pid)) throw new Error("实例归属不明");
       return null;
     }
     try {
@@ -87,17 +87,22 @@ export class Instances {
 
   async start(id, fromLauncher) {
     const profile = await profileFor(id);
-    const current = await this.current(id);
+    let current = await this.current(id);
+    // 刚启动的桌面可能尚未开始监听，手动打开时等它就绪后再决定是否询问重启。
+    if (fromLauncher && id === "official" && current?.port && !current.attached) {
+      await delay(1500);
+      current = await this.current(id);
+    }
     if (!await readJson(join(profile.dir, "usage-start.json"))) {
       await writeJson(join(profile.dir, "usage-start.json"), Date.now());
     }
     if (current) {
-      if (!fromLauncher || id !== "official" || current.port !== null) {
+      if (!fromLauncher || id !== "official" || current.attached) {
         await focus(profile, current);
         return current;
       }
       const app = basename(current.executable, ".exe");
-      const message = app + " 未开启调试端口，Codex Hub 无法连接。是否强制重启 " + app + " 并开启本机调试端口？" +
+      const message = app + " 的调试端口不可用，Codex Hub 无法连接。是否强制重启 " + app + " 并使用新的本机调试端口？" +
         "\n\n这会立即中断官方窗口中的任务，未保存的内容可能丢失。";
       if (!await confirmRestart(message)) return current;
     }
@@ -106,7 +111,7 @@ export class Instances {
       const executable = await resolveCodexExecutable(current?.executable);
       if (await legacyRunning()) throw new Error("请先正常退出旧注入器");
       const port = await freePort();
-      if (current) await forceQuitOfficial(current);
+      if (current && !await forceQuitOfficial(profile, current)) return current;
       const { entry } = await startDesktop(executable, profile, port, desktopEnvironment());
       await writeJson(profile.file, { ...entry, boot, version: pkg.version });
       return { ...entry, boot };

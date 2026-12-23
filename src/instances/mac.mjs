@@ -41,7 +41,8 @@ export async function identity(pid, executableOnly = false) {
     const { stdout } = await run("/bin/ps", ["-ww", "-p", String(pid), "-o", executableOnly ? "uid=,lstart=,comm=" : "uid=,lstart=,command="],
       { env: { ...process.env, LC_ALL: "C" } });
     const m = stdout.trim().match(/^(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+)$/);
-    if (!m || +m[1] !== process.getuid()) throw new Error("进程归属不明");
+    if (!m) throw new Error("进程归属不明");
+    if (+m[1] !== process.getuid()) return null;
     return executableOnly ? { pid, started: m[2], executable: m[3] } : { pid, started: m[2], command: m[3] };
   } catch (error) {
     if (error.code === 1 && !error.stderr) return null;
@@ -106,6 +107,11 @@ export async function listeners(port) {
   return [...new Set(files.map(file => file.pid))];
 }
 
+function debugPort(command) {
+  const value = Number(command.match(/(?:^|\s)--remote-debugging-port(?:=|\s+)(\d+)(?:\s|$)/)?.[1]);
+  return value > 0 && value <= 65535 ? value : null;
+}
+
 export async function officialProcess() {
   const { stdout } = await run("/bin/ps", ["-U", String(process.getuid()), "-ww", "-o", "pid=,command="],
     { maxBuffer: 8 << 20 });
@@ -117,10 +123,8 @@ export async function officialProcess() {
     const executable = applications.find(path => cmd === path || cmd.startsWith(path + " "));
     if (!executable || /--(?:user-data-dir|type)(?:=|\s|$)/.test(cmd)) continue;
     const item = await identity(+match[1]);
-    const port = cmd.match(/(?:^|\s)--remote-debugging-port(?:=|\s+)(\d+)(?:\s|$)/)?.[1];
     if (item && item.command === cmd) found.push({
-      pid: item.pid, started: item.started, executable,
-      port: port === undefined ? null : Number(port),
+      pid: item.pid, started: item.started, executable, port: debugPort(cmd),
     });
   }
   if (found.length > 1) throw new Error("官方实例归属不明，未自动接管");
@@ -134,7 +138,7 @@ export async function inspect(profile, entry) {
   const cmd = item.command + " ";
   if (!cmd.startsWith(entry.executable + " ")) return null;
   if (profile.desktop ? !cmd.includes("--user-data-dir=" + profile.desktop + " ") : cmd.includes("--user-data-dir=")) return null;
-  if (!entry.port || !cmd.includes("--remote-debugging-port=" + entry.port + " ")) return { ...entry, attached: false };
+  if (!entry.port || debugPort(cmd) !== entry.port) return { ...entry, attached: false };
   const files = await listenerFiles(entry.port);
   const main = files.find(file => file.pid === item.pid);
   // 桌面可能把调试套接字传给直属子进程。只接受同用户、同回环地址、同一内核套接字的继承副本。
@@ -195,7 +199,7 @@ export async function requestQuit(profile, entry) {
 async function waitForExit(entry, failure) {
   for (let i = 0; i < 80; i++) {
     await delay(250);
-    if (!await identity(entry.pid)) return;
+    if ((await identity(entry.pid))?.started !== entry.started) return;
   }
   throw new Error(failure);
 }

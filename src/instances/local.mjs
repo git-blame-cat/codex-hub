@@ -75,7 +75,7 @@ export async function serve(socket, handler) {
 export async function query(path, body) {
   if (windows) {
     const endpoint = await readJson(path);
-    if (!/^\\\\\.\\pipe\\(?:codex-hub|cqi)-[0-9a-f-]{36}$/.test(endpoint?.name) || !/^[0-9a-f]{64}$/.test(endpoint?.token)) {
+    if (!/^\\\\\.\\pipe\\codex-hub-[0-9a-f-]{36}$/.test(endpoint?.name) || !/^[0-9a-f]{64}$/.test(endpoint?.token)) {
       throw new Error("本地控制管道不可用");
     }
     body = { token: endpoint.token, request: body };

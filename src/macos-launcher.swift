@@ -39,8 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            terminatedProcess.terminationStatus != 0 {
           let message: String
           switch terminatedProcess.terminationStatus {
-          case 20: message = "未能确认旧注入器已退出。请退出 Codex Quota Injector 后重新打开。"
-          case 21: message = "旧版数据迁移未完成。请保存编辑，等第三方平台任务完成并正常退出对应窗口，再核对新旧目录后重新打开。"
+          case 20: message = "旧注入器仍在运行。请退出 Codex Quota Injector 后重新打开。"
+          case 22: message = "无法读取系统进程信息，请检查权限后重新打开 Codex Hub。"
           default: message = "启动进程异常退出（状态码 \(terminatedProcess.terminationStatus)）。"
           }
           self.showStartupFailure(message)

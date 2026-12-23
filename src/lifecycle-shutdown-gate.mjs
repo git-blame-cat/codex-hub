@@ -1,128 +1,102 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { open, readdir, stat } from "node:fs/promises";
+import { join, resolve, toNamespacedPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout as delay } from "node:timers/promises";
+import { inspectThreadHistoryStore, locateHistoryDatabases } from "./lifecycle-history-store.mjs";
 
-import {
-  captureCodexSessionCheckpoint,
-  rolloutThreadId,
-} from "./lifecycle-turn-gate.mjs";
-import {
-  inspectThreadHistoryStore,
-  locateHistoryDatabases,
-} from "./lifecycle-history-store.mjs";
+// 只检查即将退出的桌面。面板重载不改变桌面启动时间，长任务也不会按天过期。
+export async function requireIdleDesktop(profile, desktopStartedAt, threadId) {
+  const files = await collectRolloutFiles(join(profile.home, "sessions")).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const indexedPaths = await currentRolloutPaths(profile.sqlite);
+  for (const path of files) {
+    // 崩溃可能没写结束事件，启动前就停止写入的会话不属于本次桌面。
+    if ((await stat(path)).mtimeMs < desktopStartedAt) continue;
+    const current = indexedPaths.get(rolloutThreadId(path));
+    if (current && toNamespacedPath(resolve(current)) !== toNamespacedPath(resolve(path))) {
+      // 恢复会话可能留下旧副本。只有索引指向的新文件确实存在时才忽略它。
+      await stat(current);
+      continue;
+    }
+    if (await hasActiveTurn(path)) throw new Error("仍有任务在运行，请完成后再试");
+  }
 
-// Track every active turn observed while waiting. A later idle observation is
-// only safe after each tracked turn has reached the official SQLite history
-// projection, otherwise stopping the desktop can lose the last visible reply.
-export async function inspectCodexShutdownReadiness(
-  control = {},
-  tracked = [],
-  dependencies = {},
-) {
-  const codexHome = control.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), ".codex");
-  const sqliteHome = control.sqliteHome ?? process.env.CODEX_SQLITE_HOME ?? codexHome;
-  const capture = dependencies.capture ?? captureCodexSessionCheckpoint;
-  const active = (await capture({ codexHome, sqliteHome })).turns;
-  const groups = new Map(
-    tracked.map((group) => [group.path, { ...group, turnIds: [...group.turnIds] }]),
-  );
-  for (const turn of active) {
-    const group = groups.get(turn.path) ?? {
-      path: turn.path,
-      threadId: rolloutThreadId(turn.path),
-      turnIds: [],
-    };
-    if (!group.turnIds.includes(turn.turnId)) group.turnIds.push(turn.turnId);
-    groups.set(turn.path, group);
-  }
-  if (control.threadId && groups.size === 0 && !dependencies.capture) {
-    const paths = await locateHistoryDatabases(sqliteHome);
-    if (paths.state) {
-      const db = new DatabaseSync(paths.state, { readOnly: true });
-      try {
-        const thread = db.prepare("SELECT rollout_path FROM threads WHERE id = ?")
-          .get(control.threadId);
-        if (thread?.rollout_path) {
-          groups.set(thread.rollout_path, {
-            path: thread.rollout_path,
-            threadId: control.threadId,
-            turnIds: [],
-          });
-        }
-      } finally {
-        db.close();
-      }
-    }
-  }
-  const next = [...groups.values()];
-  if (active.length) {
-    return {
-      ready: false,
-      reason: "等待当前任务结束",
-      activeTurnCount: active.length,
-      tracked: next,
-    };
-  }
-  for (const group of next) {
-    const projection = await (dependencies.inspectStore ?? inspectThreadHistoryStore)({
-      sqliteHome,
-      threadId: group.threadId,
-      rolloutPath: group.path,
-      turnIds: group.turnIds,
-    });
-    if (!projection.healthy) {
-      return {
-        ready: false,
-        reason: "等待任务历史投影落盘",
-        activeTurnCount: 0,
-        tracked: next,
-      };
-    }
-  }
-  return { ready: true, activeTurnCount: 0, tracked: next };
+  // 回答结束后还要等当前会话写入官方历史，避免重启丢失最后一条回复。
+  const rolloutPath = indexedPaths.get(threadId);
+  if (!rolloutPath) return;
+  const history = await inspectThreadHistoryStore({ sqliteHome: profile.sqlite, threadId, rolloutPath });
+  if (!history.healthy) throw new Error("会话历史仍在落盘，请稍后再试");
 }
 
-export async function waitForCodexShutdownReadiness({
-  inspect,
-  onStatus = () => {},
-  timeoutMs = 30 * 60_000,
-  pollIntervalMs = 1_000,
-  stableObservations = 2,
-  timeoutMessage = "等待任务结束或历史落盘超时，拒绝重启 Codex",
-  now = Date.now,
-  sleep = delay,
-  signal,
-} = {}) {
-  if (typeof inspect !== "function") throw new TypeError("缺少 Codex 关闭前历史检查器");
-  if (!Number.isInteger(stableObservations) || stableObservations < 1) {
-    throw new TypeError("稳定检查次数必须是正整数");
+function rolloutThreadId(path) {
+  return String(path ?? "").split(/[\\/]/).pop()
+    .match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0] ?? null;
+}
+
+async function currentRolloutPaths(sqliteHome) {
+  const { state } = await locateHistoryDatabases(sqliteHome);
+  if (!state) return new Map();
+  const database = new DatabaseSync(state, { readOnly: true });
+  try {
+    return new Map(database.prepare("SELECT id, rollout_path FROM threads").all()
+      .map(row => [row.id, row.rollout_path]));
+  } finally {
+    database.close();
   }
-  const deadline = now() + timeoutMs;
-  let tracked = [];
-  let stableSignature = null;
-  let stableCount = 0;
-  while (true) {
-    signal?.throwIfAborted();
-    const result = await inspect(tracked, { signal });
-    signal?.throwIfAborted();
-    tracked = Array.isArray(result?.tracked) ? result.tracked : tracked;
-    await onStatus({ ...result, tracked });
-    if (result?.ready) {
-      const signature = JSON.stringify(tracked);
-      if (signature === stableSignature) stableCount += 1;
-      else {
-        stableSignature = signature;
-        stableCount = 1;
+}
+
+async function hasActiveTurn(path) {
+  const chunkSize = 256 * 1024;
+  const handle = await open(path, "r");
+  try {
+    let end = (await handle.stat()).size;
+    let suffix = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - chunkSize);
+      const chunk = Buffer.alloc(end - start);
+      await handle.read(chunk, 0, chunk.length, start);
+      const combined = Buffer.concat([chunk, suffix]);
+      const firstNewline = start === 0 ? -1 : combined.indexOf(0x0a);
+      const complete = start === 0
+        ? combined
+        : firstNewline < 0 ? Buffer.alloc(0) : combined.subarray(firstNewline + 1);
+      const lines = complete.toString("utf8").split(/\r?\n/);
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const state = latestTurnStateFromLine(lines[index]);
+        if (state !== undefined) return state;
       }
-      if (stableCount >= stableObservations) {
-        return { ...result, tracked, stableObservations: stableCount };
-      }
-    } else {
-      stableSignature = null;
-      stableCount = 0;
+      suffix = start === 0
+        ? Buffer.alloc(0)
+        : firstNewline < 0 ? combined : combined.subarray(0, firstNewline);
+      end = start;
     }
-    if (now() >= deadline) throw new Error(timeoutMessage);
-    await sleep(pollIntervalMs, undefined, { signal });
+    return false;
+  } finally {
+    await handle.close();
   }
+}
+
+function latestTurnStateFromLine(line) {
+  if (!line) return undefined;
+  let record;
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  const payload = record?.type === "event_msg" ? record.payload : null;
+  if (payload?.type === "task_started" && payload.turn_id) return true;
+  if (payload?.type === "task_complete" || payload?.type === "turn_aborted") return false;
+}
+
+async function collectRolloutFiles(directory) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...await collectRolloutFiles(path));
+    else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(path);
+  }
+  return files;
 }

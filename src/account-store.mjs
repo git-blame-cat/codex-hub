@@ -2,14 +2,15 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { defaultAccountDataDir } from "./platform.mjs";
+import { dataRoot } from "./platform.mjs";
 
 const STORE_VERSION = 4;
 const ENCRYPTION_ALGORITHM = "AES-256-GCM";
 
 export class AccountStore {
   constructor({
-    dataDir = defaultAccountDataDir(),
+    // 账号与唤醒计划共用 Hub 的登录目录。
+    dataDir = join(dataRoot, "login"),
   } = {}) {
     this.dataDir = dataDir;
     this.indexPath = join(dataDir, "accounts.json");
@@ -256,7 +257,7 @@ export function encryptAccountFile(account, key) {
   )}\n`;
 }
 
-export function decryptAccountFile(content, key) {
+function decryptAccountFile(content, key) {
   const value = JSON.parse(content);
   if (value?.algorithm !== ENCRYPTION_ALGORITHM) return value;
   const nonce = Buffer.from(value.nonce, "base64");
