@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 
 // codesign 用证书的 SHA-1 指纹选择密钥。应用和独立更新的 Worker 各自保持固定身份。
-const certificate = "57787357EEF70CFFE087F162B65CE30133F0F57E";
+const certificate = "7D676F922A9840D9253C8653B9A8BCEA127D2AF1";
 export const appIdentifier = "com.git-blame-cat.codex-hub";
 export const workerIdentifier = appIdentifier + ".worker";
 
