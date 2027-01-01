@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
@@ -10,7 +11,19 @@ if (!versionPattern.test(version) || process.env.GITHUB_REPOSITORY !== repositor
   throw new Error(`请在 ${repository} 发布有效的 1.x 版本`);
 }
 const tag = "v" + version;
-const body = await readFile("docs/releases/" + version + ".md", "utf8");
+let body = "";
+try {
+  body = await readFile("docs/releases/" + version + ".md", "utf8");
+} catch (error) {
+  if (error?.code !== "ENOENT") throw error;
+  let gitLog = "";
+  try {
+    gitLog = execFileSync("git", ["log", "-n", "10", "--pretty=format:- %s"], { encoding: "utf8" }).trim();
+  } catch {
+    gitLog = "- 常规更新与问题修复";
+  }
+  body = `# ${version}\n\n${gitLog || "- 常规更新与问题修复"}\n`;
+}
 const assets = [];
 for (const arch of ["arm64", "x64"]) {
   const installers = [
