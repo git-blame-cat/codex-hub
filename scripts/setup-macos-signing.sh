@@ -15,7 +15,7 @@ printf '%s' "$MACOS_SIGNING_CERTIFICATE" | /usr/bin/openssl base64 -d -A -out "$
 /usr/bin/openssl pkcs12 -in "$work/signing.p12" -passin env:MACOS_SIGNING_CERTIFICATE_PASSWORD \
   -clcerts -nokeys | /usr/bin/openssl x509 -out "$work/signing.pem"
 fingerprint="$(/usr/bin/openssl x509 -in "$work/signing.pem" -noout -fingerprint -sha256 | cut -d= -f2)"
-if [[ "$fingerprint" != "45:EF:C0:8A:4A:26:7B:02:A8:16:25:D7:6D:6D:9F:EA:CF:10:AD:88:B4:69:DA:98:D1:75:B5:D5:CA:90:53:67" ]]; then
+if [[ "$fingerprint" != "82:34:49:00:44:4D:46:BA:99:DB:9C:35:AB:1A:F2:16:A8:4A:B7:C6:D6:03:07:30:35:83:20:C4:84:27:25:D7" ]]; then
   echo "::error::签名证书与 Codex Hub 固定证书不符"
   exit 1
 fi
