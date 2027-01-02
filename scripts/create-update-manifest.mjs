@@ -4,9 +4,9 @@ import { createReadStream } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { newer, product, releasesUrl, repository, runtimeName, versionPattern } from "../src/updater/artifacts.mjs";
-import pkg from "../package.json" with { type: "json" };
+import { resolveVersion } from "./resolve-version.mjs";
 
-const { version } = pkg;
+const version = resolveVersion();
 if (!versionPattern.test(version) || process.env.GITHUB_REPOSITORY !== repository) {
   throw new Error(`请在 ${repository} 发布有效的 1.x 版本`);
 }

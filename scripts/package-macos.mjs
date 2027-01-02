@@ -1,14 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import process from "node:process";
 import { runtimeName } from "../src/updater/artifacts.mjs";
 import { appIdentifier, signMac, verifyMac, workerIdentifier } from "./macos-signing.mjs";
 import { createMacDmg } from "./package-macos-dmg.mjs";
+import { resolveVersion } from "./resolve-version.mjs";
 
 const options = parseOptions(process.argv.slice(2));
 const root = resolve(import.meta.dirname, "..");
-const packageJson = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+const version = resolveVersion();
 const releaseDir = resolve(options.outputDir);
 const appPath = resolve(releaseDir, "Codex Hub.app");
 const contents = resolve(appPath, "Contents");
@@ -22,7 +23,7 @@ const swiftArchitecture = options.architecture === "x64" ? "x86_64" : "arm64";
 const inputExecutable = resolve(options.inputExecutable);
 const dmgPath = resolve(
   releaseDir,
-  `Codex-Hub-${packageJson.version}-macos-${options.architecture}.dmg`,
+  `Codex-Hub-${version}-macos-${options.architecture}.dmg`,
 );
 
 assertArchitecture(inputExecutable, swiftArchitecture);
@@ -48,7 +49,7 @@ await cp(
   resolve(resources, "AppIcon.icns"),
 );
 await cp(resolve(options.nodeLicense), resolve(resources, "NODE_LICENSE.txt"));
-await writeFile(resolve(contents, "Info.plist"), infoPlist(packageJson.version));
+await writeFile(resolve(contents, "Info.plist"), infoPlist(version));
 
 execFileSync("/bin/chmod", ["755", executable, worker]);
 // 先核对内层签名，再封装应用。独立更新包复用应用内完全相同的 Worker。
@@ -56,7 +57,7 @@ verifyMac(worker, workerIdentifier);
 signMac(appPath, appIdentifier);
 verifyMac(appPath, appIdentifier);
 await createMacDmg({ appPath, dmgPath });
-await cp(worker, resolve(releaseDir, runtimeName("darwin", options.architecture, packageJson.version)));
+await cp(worker, resolve(releaseDir, runtimeName("darwin", options.architecture, version)));
 
 console.log(dmgPath);
 

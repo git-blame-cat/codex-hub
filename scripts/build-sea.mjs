@@ -5,6 +5,7 @@ import process from "node:process";
 
 import { build } from "esbuild";
 import { signMac, workerIdentifier } from "./macos-signing.mjs";
+import { resolveVersion } from "./resolve-version.mjs";
 import { stripWindowsAuthenticode } from "./windows-sea-support.mjs";
 
 const options = parseOptions(process.argv.slice(2));
@@ -19,6 +20,21 @@ await rm(workDir, { recursive: true, force: true });
 await mkdir(workDir, { recursive: true });
 await mkdir(dirname(output), { recursive: true });
 
+const rootPackageJsonPath = resolve(root, "package.json");
+const resolvedVersion = resolveVersion();
+// 编译 SEA 时注入单源 Git 版本号，不修改工作区跟踪的 package.json。
+const injectResolvedVersionPlugin = {
+  name: "inject-resolved-version",
+  setup(buildApi) {
+    buildApi.onLoad({ filter: /package\.json$/ }, async (args) => {
+      if (resolve(args.path) !== rootPackageJsonPath) return null;
+      const pkg = JSON.parse(await readFile(args.path, "utf8"));
+      pkg.version = resolvedVersion;
+      return { contents: JSON.stringify(pkg), loader: "json" };
+    });
+  },
+};
+
 await build({
   entryPoints: [resolve(root, "src", "main.mjs")],
   outfile: bundle,
@@ -29,6 +45,7 @@ await build({
   sourcemap: false,
   minify: false,
   legalComments: "none",
+  plugins: [injectResolvedVersionPlugin],
 });
 
 // Node 26 原生注入在 Windows 上不会剥除官方签名，须先清理临时副本以免破坏 PE 证书表。
