@@ -197,11 +197,7 @@ jobs:
           notes="docs/releases/$version.md"
           if [[ ! -f "$notes" ]]; then
             notes="$(mktemp)"
-            {
-              echo "# $version"
-              echo ""
-              git log -n 10 --pretty=format:"- %s" || echo "- 常规更新与问题修复"
-            } > "$notes"
+            node scripts/release-notes.mjs "$version" > "$notes"
           fi
           title="Codex Hub $version"
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then exit 1; fi
